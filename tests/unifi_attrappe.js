@@ -1,0 +1,10 @@
+// Ersatz für das UniFi-Gateway in den Ablauftests
+require('http').createServer((q, r) => {
+  const j = d => { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify({ meta: { rc: 'ok' }, data: d })); };
+  if (q.headers['x-api-key'] !== 'testschluessel') { r.writeHead(401); return r.end('{}'); }
+  const z = b => Math.round(b * (0.7 + Math.random() * 0.6)), k = (ip, name, network, is_wired, d, u, i) => ({ ip, mac: '02:00:00:00:00:' + String(i).padStart(2, '0'), name, network, is_wired, ...(is_wired ? { 'wired-tx_bytes-r': z(d), 'wired-rx_bytes-r': z(u) } : { 'tx_bytes-r': z(d), 'rx_bytes-r': z(u) }) });
+  if (q.url.endsWith('stat/sta')) return j([k('192.168.10.20', 'Spiele-PC', 'Heimnetz', true, 1e7, 1e5, 1), k('192.168.20.27', 'Fernseher Wohnzimmer', 'IoT', true, 2e6, 4e4, 2), k('192.168.10.223', 'Datenspeicher NAS', 'Heimnetz', true, 3e5, 1.8e6, 3), k('192.168.10.41', 'Android Handy', 'Heimnetz', false, 2e5, 5e4, 4), k('192.168.10.48', 'iPhone', 'Heimnetz', false, 100, 40, 5), k('192.168.20.76', 'Kamera Garten', 'IoT', false, 4e3, 9e4, 6), k('192.168.30.8', 'Tablet', 'Gastnetz', false, 0, 0, 7)]);
+  if (q.url.endsWith('stat/device')) return j([{ type: 'udm', ip: '192.168.10.1', mac: '02:00:00:00:00:99', name: 'Gateway', uplink: { 'rx_bytes-r': z(1.25e7), 'tx_bytes-r': z(1.9e6) } }]);
+  if (q.url.endsWith('rest/networkconf')) return j([['Heimnetz', '192.168.10.1/24'], ['IoT', '192.168.20.1/24'], ['Gastnetz', '192.168.30.1/24']].map(([name, ip_subnet]) => ({ name, ip_subnet, purpose: 'corporate' })));
+  r.writeHead(404); r.end('{}');
+}).listen(+process.env.PORT || 8597);

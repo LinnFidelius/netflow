@@ -1,0 +1,63 @@
+// Auswertungen aus der ClickHouse-Tabelle flows. NetFlow liefert je Richtung einen Eintrag; hier wird alles aus Sicht des eigenen Geräts gerechnet.
+const V = require('./verbindung'), U = require('./unifi');
+const eigen = c => '(' + [['192.168.0.0', '192.168.255.255'], ['10.0.0.0', '10.255.255.255'], ['172.16.0.0', '172.31.255.255']].map(([a, b]) => `${c} BETWEEN toIPv6('::ffff:${a}') AND toIPv6('::ffff:${b}')`).join(' OR ') + ')';
+const VERK = `(SELECT TimeReceived t, ${eigen('DstAddr')} AS rein, if(rein, DstAddr, SrcAddr) AS g, if(rein, SrcAddr, DstAddr) AS z, if(rein, DstPort, SrcPort) AS gp, if(rein, SrcPort, DstPort) AS zp,
+  if(rein, SrcAS, DstAS) AS asn, if(rein, SrcCountry, DstCountry) AS land, Proto AS proto, if(rein, Bytes, 0) AS dn, if(rein, 0, Bytes) AS up
+  FROM flows WHERE TimeReceived >= toDateTime({von:UInt32}) AND TimeReceived < toDateTime({bis:UInt32}) AND ${eigen('DstAddr')} != ${eigen('SrcAddr')})`;
+const IP = "replaceOne(IPv6NumToString(g), '::ffff:', '')", ZIP = "replaceOne(IPv6NumToString(z), '::ffff:', '')", LAND = "replaceAll(toString(land), '\\0', '')", NAME = "dictGetOrDefault('asns', 'name', toUInt64(asn), '')";
+const TAGE = { 0: 1, 1: 7, 2: 30 };
+function zeitraum(r) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
+const ALIAS = { 'Amazon.com': 'Amazon', 'Facebook': 'Meta', 'Akamai Technologies': 'Akamai', 'Netflix Streaming Services': 'Netflix', 'Valve': 'Steam (Valve)', 'Datacamp': 'Datacamp (CDN77)' };
+// Firmenzusätze weglassen, damit der bekannte Name übrig bleibt
+const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|Inc|Ltd|Limited|GmbH( & Co\.? KG)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
+const speicher = new Map(); V.beiAenderung(() => speicher.clear());
+// Ergebnis merken: sofort das letzte zeigen und im Hintergrund erneuern
+function gemerkt(k, ms, f) {
+  let e = speicher.get(k); const jetzt = Date.now();
+  if (!e || (jetzt - e.at > ms && !e.p)) { const p = f().then(v => { speicher.set(k, { v, at: Date.now() }); return v; }, x => { const a = speicher.get(k); if (a) a.p = null; if (a && a.v === undefined) speicher.delete(k); throw x; }); if (!e) speicher.set(k, e = { at: 0 }); e.p = p; p.catch(() => {}); }
+  if (speicher.size > 300) speicher.delete(speicher.keys().next().value);
+  return e.v !== undefined && jetzt - e.at < ms * 6 ? Promise.resolve(e.v) : e.p || Promise.resolve(e.v);
+}
+const tagKey = () => new Date().toDateString(), ms = r => (r === 0 ? 20000 : 300000);
+// Würfel Gerät × Anbieter × Land; viele kleine Reste (z. B. Portscans) werden je Gerät zusammengefasst
+const wuerfel = r => gemerkt(`w${r}|${tagKey()}`, ms(r), async () => {
+  const rows = await V.ch(`SELECT ${IP} AS ip, asn, ${LAND} AS l, any(${NAME}) AS nm, sum(dn) AS d, sum(up) AS u, count() AS n FROM ${VERK} GROUP BY g, asn, land ORDER BY d + u DESC`, zeitraum(r)), as = {}, out = [], rest = new Map();
+  rows.forEach(([ip, a, l, nm, d, u, n], i) => { d = +d; u = +u; n = +n; if (i < 1500) { if (a) as[a] ||= kurz(nm) || 'AS' + a; out.push([ip, a, l, d, u, n]); } else { const x = rest.get(ip) || [ip, -1, '', 0, 0, 0]; x[3] += d; x[4] += u; x[5] += n; rest.set(ip, x); } });
+  const [[t]] = await V.ch('SELECT toUnixTimestamp(min(TimeReceived)) FROM flows');
+  return { rows: [...out, ...rest.values()], as, seit: +t || null, at: Date.now() };
+});
+const filter = f => { const w = [], p = {}; if (f.ip) { w.push('g = toIPv6({ip:String})'); p.ip = '::ffff:' + f.ip; } if (f.as != null) { w.push('asn = {as:UInt32}'); p.as = f.as; } if (f.land) { w.push('land = {land:String}'); p.land = f.land; } return { w: w.length ? ' WHERE ' + w.join(' AND ') : '', p }; };
+const reihe = (r, f) => gemerkt(`r${r}|${tagKey()}|${JSON.stringify(f)}`, ms(r), async () => {
+  const { w, p } = filter(f), rows = await V.ch(`SELECT ${r ? "toString(toDate(t, 'Europe/Berlin'))" : "toHour(t, 'Europe/Berlin')"} AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { ...zeitraum(r), ...p }), m = new Map(rows.map(x => [String(x[0]), [+x[1], +x[2]]])), out = [];
+  if (!r) for (let h = 0; h < 24; h++) out.push([h, ...(m.get(String(h)) || [0, 0])]);
+  else for (let i = TAGE[r] - 1; i >= 0; i--) { const d = new Date(); d.setHours(12); d.setDate(d.getDate() - i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; out.push([k, ...(m.get(k) || [0, 0])]); }
+  return out;
+});
+// Wohin ein Gerät zuletzt am meisten geschickt oder geladen hat (für „Was gerade läuft“)
+const zuletzt = () => gemerkt('z', 20000, async () => { const n = Math.floor(Date.now() / 1000), m = {}; for (const [ip, a, nm] of await V.ch(`SELECT ${IP} AS ip, asn, any(${NAME}), sum(dn + up) AS s FROM ${VERK} WHERE asn > 0 GROUP BY g, asn ORDER BY s DESC LIMIT 1 BY g`, { von: n - 900, bis: n + 60 })) m[ip] = { as: a, n: kurz(nm) || 'AS' + a }; return m; });
+// ---------- Einzelverbindungen ----------
+const nrm = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), LN = new Intl.DisplayNames(['de'], { type: 'region' });
+const LAENDER = (() => { const o = []; for (let a = 65; a < 91; a++) for (let b = 65; b < 91; b++) { const c = String.fromCharCode(a, b), n = LN.of(c); if (n !== c) o.push([c, nrm(n)]); } for (const [c, n] of [['US', 'usa'], ['GB', 'grossbritannien großbritannien england']]) o.push([c, n]); return o; })();
+const FENSTER = [2, 24, 168, 720, 87600];
+async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }) {
+  const G = U.geraete(), w = [], p = { max: max + 1 }; let k = 0; const ips = l => l.length ? `g IN (${l.map(x => { p['i' + ++k] = '::ffff:' + x; return `toIPv6({i${k}:String})`; }).join(',')})` : '0';
+  const f = filter({ ip, as, land }); if (f.w) w.push(f.w.slice(7)); Object.assign(p, f.p);
+  const imNetz = l => Object.keys(G).filter(x => l.includes(G[x].z)); if (netze?.length) w.push(ips(imNetz(netze))); if (ohne?.length) w.push(`NOT (${ips(imNetz(ohne))})`);
+  for (let wort of String(q).slice(0, 200).match(/-?"[^"]+"|\S+/g) || []) {
+    const nicht = wort.length > 1 && wort[0] === '-'; if (nicht) wort = wort.slice(1); wort = wort.replace(/"/g, ''); const t = nrm(wort); if (!t) continue; const o = [];
+    const gi = Object.keys(G).filter(x => nrm(G[x].n + ' ' + G[x].z).includes(t)); if (gi.length) o.push(ips(gi));
+    if (t.length > 2) { const l = LAENDER.filter(x => x[1].includes(t)).map(x => `'${x[0]}'`); if (l.length) o.push(`land IN (${l.join(',')})`); }
+    if (/^\d{1,5}$/.test(t) && +t < 65536) { p['n' + ++k] = +t; o.push(`gp = {n${k}:UInt16} OR zp = {n${k}:UInt16}`); }
+    if (/^[\d.]+$/.test(t) && t.includes('.')) { p['s' + ++k] = t + '%'; o.push(`${IP} LIKE {s${k}:String} OR ${ZIP} LIKE {s${k}:String}`); } else if (!/^\d+$/.test(t)) { p['s' + ++k] = '%' + wort.replace(/[%_\\]/g, '\\$&') + '%'; o.push(`${NAME} ILIKE {s${k}:String}`); for (const [a, b] of Object.entries(ALIAS)) if (nrm(b).includes(t)) { p['s' + ++k] = a + '%'; o.push(`${NAME} ILIKE {s${k}:String}`); } }
+    w.push(`${nicht ? 'NOT ' : ''}(${o.join(' OR ') || '0'})`);
+  }
+  const bis = vor || Math.floor(Date.now() / 1000) + 60; let rows = [];
+  for (const h of FENSTER) { // erst kurz zurück, nur bei zu wenigen Treffern weiter
+    rows = await V.ch(`SELECT toUnixTimestamp(max(t)) AS te, ${IP}, ${ZIP}, gp, zp, asn, any(${NAME}), ${LAND}, any(proto), sum(dn), sum(up) FROM ${VERK}${w.length ? ' WHERE ' + w.map(x => `(${x})`).join(' AND ') : ''} GROUP BY g, z, gp, zp, asn, land, toStartOfFiveMinutes(t) ORDER BY te DESC LIMIT {max:UInt32}`, { ...p, von: Math.max(0, bis - h * 3600), bis });
+    if (rows.length > max) break;
+  }
+  const mehr = rows.length > max; rows = rows.slice(0, max);
+  return { mehr, vor: mehr ? rows.at(-1)[0] : null, rows: rows.map(([t, g, z, gp, zp, a, nm, l, pr, d, u]) => ({ t: +t, ip: g, z, p: gp && gp < zp && gp < 10000 ? gp : zp, rein: !!(gp && gp < zp && gp < 10000), as: a, n: a ? kurz(nm) || 'AS' + a : z, l, pr: ({ 6: 'TCP', 17: 'UDP', 1: 'ICMP' })[pr] || 'Protokoll ' + pr, dn: +d, up: +u })) };
+}
+const speicherInfo = () => gemerkt('sp', 300000, async () => { const [[b]] = await V.ch("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()"), [[n, a]] = await V.ch('SELECT count(), toUnixTimestamp(min(TimeReceived)) FROM flows'); return { bytes: +b, n: +n, seit: +a }; });
+module.exports = { wuerfel, reihe, zuletzt, verbindungen, speicherInfo, kurz };

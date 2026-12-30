@@ -1,0 +1,7 @@
+{
+  "name": "netflow",
+  "private": true,
+  "description": "Internetverkehr im Heimnetz: wer, wann, wohin, wie viel (Akvorado-Datenbank und UniFi)",
+  "scripts": { "start": "node server/index.js", "test": "python3 tests/ablauf.py" },
+  "engines": { "node": ">=22" }
+}

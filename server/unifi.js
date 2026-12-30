@@ -1,0 +1,50 @@
+// Gerätenamen, Netze und Live-Raten aus UniFi
+const D = require('./db'), V = require('./verbindung');
+const S = { live: null, err: null, at: 0, namen: 0, gefragt: 0, lauf: null };
+V.beiAenderung(() => { S.at = 0; S.namen = 0; S.err = null; S.live = null; });
+// Symbol aus Name und Hersteller raten; von Hand änderbar
+function typ(c) {
+  const t = [c.name, c.hostname, c.oui, c.model].join(' ').toLowerCase();
+  if (/kamera|camera|cam\b|g[3-6] |doorbell|klingel/.test(t)) return 'cam';
+  if (/\btv\b|fernseh|fire ?tv|chromecast|shield|apple-?tv|roku|bravia|webos|sonos|receiver|avr/.test(t)) return 'tv';
+  if (/nas|synology|proxmox|pve|server|docker/.test(t)) return 'nas';
+  if (/homeassistant|home assistant|hue|bridge|gateway|zentrale/.test(t)) return 'hub';
+  if (/shelly|plug|steckdose|esp|tasmota|tuya|espressif|sensor|wled|wallbox|go-e|sma|wasch|trockner|drucker|printer|epson/.test(t)) return 'iot';
+  if (/iphone|ipad|android|galaxy|pixel|oneplus|handy|phone|tablet|watch/.test(t)) return 'ph';
+  return 'pc';
+}
+const ins = D.db.prepare(`INSERT INTO geraete(ip,mac,name,typ,netz,gesehen) VALUES(?,?,?,?,?,?) ON CONFLICT(ip) DO UPDATE SET
+  eigen=CASE WHEN geraete.mac IS NOT excluded.mac AND geraete.mac IS NOT NULL THEN NULL ELSE geraete.eigen END,
+  typ_eigen=CASE WHEN geraete.mac IS NOT excluded.mac AND geraete.mac IS NOT NULL THEN NULL ELSE geraete.typ_eigen END,
+  mac=excluded.mac, name=excluded.name, typ=excluded.typ, netz=COALESCE(excluded.netz,geraete.netz), gesehen=excluded.gesehen`);
+const umzug = D.db.prepare('SELECT eigen, typ_eigen FROM geraete WHERE mac=? AND ip<>? AND (eigen IS NOT NULL OR typ_eigen IS NOT NULL) ORDER BY gesehen DESC LIMIT 1');
+function merke(ip, mac, name, t, netz) {
+  if (!ip || !/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return;
+  ins.run(ip, mac || null, name || null, t, netz || null, Date.now());
+  // Bekommt ein Gerät eine neue Adresse, zieht der selbst vergebene Name mit
+  if (mac) { const a = umzug.get(mac, ip); if (a) D.db.prepare('UPDATE geraete SET eigen=COALESCE(eigen,?), typ_eigen=COALESCE(typ_eigen,?) WHERE ip=?').run(a.eigen, a.typ_eigen, ip); }
+}
+const bit = x => Math.max(0, Number(x) || 0) * 8;
+async function abruf() {
+  try {
+    const [sta, dev] = await Promise.all([V.unifi('stat/sta'), V.unifi('stat/device')]);
+    const gw = dev.find(d => /^(ugw|udm|uxg|ucg)/.test(d.type || '')) || dev.find(d => d.wan1), w = gw ? [gw.uplink, gw.wan1].find(x => x && x['rx_bytes-r'] != null) || {} : {};
+    // Aus Sicht des Geräts: was Switch oder WLAN zum Gerät senden (tx), ist dessen Download
+    const g = sta.filter(c => c.ip).map(c => ({ ip: c.ip, dn: bit(c.is_wired ? c['wired-tx_bytes-r'] ?? c['tx_bytes-r'] : c['tx_bytes-r']), up: bit(c.is_wired ? c['wired-rx_bytes-r'] ?? c['rx_bytes-r'] : c['rx_bytes-r']) }));
+    S.live = { at: Date.now(), dn: bit(w['rx_bytes-r']), up: bit(w['tx_bytes-r']), g }; S.err = null;
+    if (Date.now() - S.namen > 60000) {
+      D.db.exec('BEGIN'); try { for (const c of sta) merke(c.ip, c.mac, c.name || c.hostname || c.oui, typ(c), c.network); for (const d of dev) merke(d.ip, d.mac, d.name || d.model, 'hub', null); D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
+      const nz = (await V.unifi('rest/networkconf')).filter(n => n.ip_subnet && n.purpose !== 'wan'); for (const n of nz) D.db.prepare('INSERT INTO netze(name,subnetz) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET subnetz=excluded.subnetz').run(n.name, n.ip_subnet);
+      S.namen = Date.now();
+    }
+  } catch (e) { S.err = e.message; if (S.live && Date.now() - S.live.at > 60000) S.live = null; }
+  S.at = Date.now(); S.lauf = null;
+}
+const auffrischen = max => (Date.now() - S.at < max ? null : (S.lauf ||= abruf()));
+// Zuschauer: alle 5 s frisch; ohne Zuschauer nur alle 5 min die Namen
+async function live() { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; return { live: S.live, err: S.err }; }
+setInterval(() => { if (V.conf().unifi.key) auffrischen(300000); }, 30000).unref();
+const zahl = ip => ip.split('.').reduce((a, b) => a * 256 + +b, 0);
+function netzVon(ip) { const n = zahl(ip); let best = null, bb = -1; for (const z of D.db.prepare('SELECT * FROM netze').all()) { const [a, b] = z.subnetz.split('/'), k = 2 ** (32 - b); if (Math.floor(n / k) === Math.floor(zahl(a) / k) && +b > bb) { best = z.name; bb = +b; } } return best; }
+function geraete() { const m = {}; for (const g of D.db.prepare('SELECT * FROM geraete').all()) m[g.ip] = { n: g.eigen || g.name || g.ip, t: g.typ_eigen || g.typ || 'pc', z: g.netz || netzVon(g.ip) || 'Unbekannt', o: g.name || '', e: !!g.eigen }; return m; }
+module.exports = { live, geraete, netzVon, auffrischen, typen: ['pc', 'ph', 'tv', 'nas', 'hub', 'cam', 'iot'] };
