@@ -1,5 +1,5 @@
 // Gerätenamen, Netze und Live-Raten aus UniFi
-const D = require('./db'), V = require('./verbindung'), L = require('./leitung'), B = require('./bilder');
+const D = require('./db'), V = require('./verbindung'), L = require('./leitung'), B = require('./bilder'), LG = require('./logos');
 const S = { live: null, err: null, verlauf: [], at: 0, namen: 0, gefragt: 0, lauf: null };
 V.beiAenderung(() => { S.at = 0; S.namen = 0; S.err = null; S.live = null; S.verlauf = []; });
 // Symbol aus Name und Hersteller raten; von Hand änderbar
@@ -13,15 +13,15 @@ function typ(c) {
   if (/iphone|ipad|android|galaxy|pixel|oneplus|handy|phone|tablet|watch/.test(t)) return 'ph';
   return 'pc';
 }
-const ins = D.db.prepare(`INSERT INTO geraete(ip,mac,name,typ,netz,gesehen,foto) VALUES(?,?,?,?,?,?,?) ON CONFLICT(ip) DO UPDATE SET
+const ins = D.db.prepare(`INSERT INTO geraete(ip,mac,name,typ,netz,gesehen,foto,oui) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(ip) DO UPDATE SET
   eigen=CASE WHEN geraete.mac IS NOT excluded.mac AND geraete.mac IS NOT NULL THEN NULL ELSE geraete.eigen END,
   typ_eigen=CASE WHEN geraete.mac IS NOT excluded.mac AND geraete.mac IS NOT NULL THEN NULL ELSE geraete.typ_eigen END,
-  bild=CASE WHEN geraete.mac IS NOT excluded.mac AND geraete.mac IS NOT NULL THEN NULL ELSE geraete.bild END, foto=excluded.foto,
+  bild=CASE WHEN geraete.mac IS NOT excluded.mac AND geraete.mac IS NOT NULL THEN NULL ELSE geraete.bild END, foto=excluded.foto, oui=excluded.oui,
   mac=excluded.mac, name=excluded.name, typ=excluded.typ, netz=COALESCE(excluded.netz,geraete.netz), gesehen=excluded.gesehen`);
 const umzug = D.db.prepare('SELECT eigen, typ_eigen, bild FROM geraete WHERE mac=? AND ip<>? AND (eigen IS NOT NULL OR typ_eigen IS NOT NULL OR bild IS NOT NULL) ORDER BY gesehen DESC LIMIT 1');
-function merke(ip, mac, name, t, netz, foto) {
+function merke(ip, mac, name, t, netz, foto, oui) {
   if (!ip || !/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return;
-  ins.run(ip, mac || null, name || null, t, netz || null, Date.now(), foto || null);
+  ins.run(ip, mac || null, name || null, t, netz || null, Date.now(), foto || null, oui || null);
   // Bekommt ein Gerät eine neue Adresse, zieht der selbst vergebene Name mit
   if (mac) { const a = umzug.get(mac, ip); if (a) D.db.prepare('UPDATE geraete SET eigen=COALESCE(eigen,?), typ_eigen=COALESCE(typ_eigen,?), bild=COALESCE(bild,?) WHERE ip=?').run(a.eigen, a.typ_eigen, a.bild, ip); }
 }
@@ -41,7 +41,7 @@ async function abruf() {
     const g = sta.filter(c => c.ip).map(c => ({ ip: c.ip, dn: bit(c.is_wired ? c['wired-tx_bytes-r'] ?? c['tx_bytes-r'] : c['tx_bytes-r']), up: bit(c.is_wired ? c['wired-rx_bytes-r'] ?? c['rx_bytes-r'] : c['rx_bytes-r']) }));
     S.live = { at: Date.now(), dn: bit(w['rx_bytes-r']), up: bit(w['tx_bytes-r']), g }; S.err = null;
     if (Date.now() - S.namen > 60000) {
-      D.db.exec('BEGIN'); try { for (const c of sta) merke(c.ip, c.mac, c.name || c.hostname || c.oui, typ(c), c.network, Math.trunc(+(c.dev_id_override || c.dev_id)) || null); for (const d of dev) merke(d.ip, d.mac, d.name || d.model, 'hub', null); D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
+      D.db.exec('BEGIN'); try { for (const c of sta) merke(c.ip, c.mac, c.name || c.hostname || c.oui, typ(c), c.network, Math.trunc(+(c.dev_id_override || c.dev_id)) || null, c.oui); for (const d of dev) merke(d.ip, d.mac, d.name || d.model, 'hub', null, null, 'Ubiquiti'); D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
       const nz = (await V.unifi('rest/networkconf')).filter(n => n.ip_subnet && n.purpose !== 'wan'); for (const n of nz) D.db.prepare('INSERT INTO netze(name,subnetz) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET subnetz=excluded.subnetz').run(n.name, n.ip_subnet);
       S.namen = Date.now();
     }
@@ -54,6 +54,13 @@ async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500
 setInterval(() => { if (V.conf().unifi.key) auffrischen(300000); }, 30000).unref();
 const zahl = ip => ip.split('.').reduce((a, b) => a * 256 + +b, 0);
 function netzVon(ip) { const n = zahl(ip); let best = null, bb = -1; for (const z of D.db.prepare('SELECT * FROM netze').all()) { const [a, b] = z.subnetz.split('/'), k = 2 ** (32 - b); if (Math.floor(n / k) === Math.floor(zahl(a) / k) && +b > bb) { best = z.name; bb = +b; } } return best; }
-// Bild: selbst gewählt, sonst das UniFi-Foto, solange kein Symbol von Hand gewählt ist
-function geraete() { const m = {}, leer = B.fehlt(); for (const g of D.db.prepare('SELECT * FROM geraete').all()) { const f = g.foto && !leer.has('u' + g.foto) ? 'u' + g.foto : null; m[g.ip] = { b: g.bild === 'sym' ? null : g.bild?.[0] === 'e' ? g.bild : g.bild === 'foto' || !g.typ_eigen ? f : null, f, n: g.eigen || g.name || g.ip, t: g.typ_eigen || g.typ || 'pc', z: g.netz || netzVon(g.ip) || 'Unbekannt', o: g.name || '', e: !!g.eigen }; } return m; }
+// Bild von selbst: Logo des Dienstes nach dem Namen, sonst das UniFi-Foto, sonst das Logo des Herstellers; w = was von Hand gewählt wurde
+function geraete() {
+  const m = {}, leer = B.fehlt(), da = x => (x && !leer.has(x) ? x : null);
+  for (const g of D.db.prepare('SELECT * FROM geraete').all()) {
+    const f = da(g.foto && 'u' + g.foto), l = da(LG.nachName(g.eigen, g.name)) || da(LG.nachHersteller(g.oui)), w = g.bild || null, b = w === 'sym' ? null : w === 'foto' ? f : w ? da(w) : da(LG.nachName(g.eigen, g.name)) || f || l; if (b) B.nutzt.add(b);
+    m[g.ip] = { b, f, l, w, n: g.eigen || g.name || g.ip, t: g.typ_eigen || g.typ || 'pc', z: g.netz || netzVon(g.ip) || 'Unbekannt', o: g.name || '', e: !!g.eigen };
+  }
+  return m;
+}
 module.exports = { live, geraete, netzVon, auffrischen, typen: ['pc', 'ph', 'tv', 'nas', 'hub', 'cam', 'iot'] };

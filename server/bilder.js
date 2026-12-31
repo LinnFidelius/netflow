@@ -1,17 +1,19 @@
-// Bilder der Geräte: Produktfotos, die UniFi über die Gerätekennung zuordnet (u<Kennung>), und selbst hochgeladene (e<Prüfsumme>).
+// Bilder der Geräte: Produktfotos, die UniFi über die Gerätekennung zuordnet (u<Kennung>), selbst hochgeladene (e<Prüfsumme>) und Logos (l-<Name>).
 // Alles liegt in der eigenen Datenbank, damit die tägliche Sicherung es mitnimmt und das Handy nichts von außen lädt.
-const crypto = require('crypto'), D = require('./db');
+const crypto = require('crypto'), D = require('./db'), LG = require('./logos');
 const QUELLE = process.env.BILD_QUELLE || 'https://static.ui.com/fingerprint/0/', MAX = 3e6, WOCHE = 6048e5;
 D.db.exec('CREATE TABLE IF NOT EXISTS bilder (id TEXT PRIMARY KEY, typ TEXT NOT NULL, daten BLOB, at INTEGER NOT NULL)');
-for (const [n, t] of [['foto', 'INTEGER'], ['bild', 'TEXT']]) if (!D.db.prepare("SELECT 1 FROM pragma_table_info('geraete') WHERE name=?").get(n)) D.db.exec(`ALTER TABLE geraete ADD COLUMN ${n} ${t}`);
+for (const [n, t] of [['foto', 'INTEGER'], ['bild', 'TEXT'], ['oui', 'TEXT']]) if (!D.db.prepare("SELECT 1 FROM pragma_table_info('geraete') WHERE name=?").get(n)) D.db.exec(`ALTER TABLE geraete ADD COLUMN ${n} ${t}`);
 const lese = D.db.prepare('SELECT typ, daten, at FROM bilder WHERE id=?'), schreibe = D.db.prepare('INSERT INTO bilder(id,typ,daten,at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET typ=excluded.typ, daten=excluded.daten, at=excluded.at');
 const ART = b => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
 const laufend = new Map();
+// Logos, die nur in der Suche erscheinen, bleiben im Arbeitsspeicher und landen nicht in der Datenbank
+const nutzt = new Set(), kurz = new Map();
 async function lade(id) {
-  try { const r = await fetch(QUELLE + id.slice(1) + '_257x257.png', { signal: AbortSignal.timeout(10000) }); if (r.status === 404 || r.status === 403) { schreibe.run(id, '', null, Date.now()); return null; } if (!r.ok) return null; const b = Buffer.from(await r.arrayBuffer()), t = ART(b); if (!t || b.length > MAX) { schreibe.run(id, '', null, Date.now()); return null; } schreibe.run(id, t, b, Date.now()); return { typ: t, daten: b }; } catch { return null; }
+  try { const r = await fetch(id[0] === 'l' ? LG.url(id) : QUELLE + id.slice(1) + '_257x257.png', { signal: AbortSignal.timeout(10000) }); if (r.status === 404 || r.status === 403) { schreibe.run(id, '', null, Date.now()); return null; } if (!r.ok) return null; const b = Buffer.from(await r.arrayBuffer()), t = ART(b); if (!t || b.length > MAX) { schreibe.run(id, '', null, Date.now()); return null; } if (id[0] === 'l' && !nutzt.has(id)) { kurz.set(id, { typ: t, daten: b }); if (kurz.size > 150) kurz.delete(kurz.keys().next().value); } else schreibe.run(id, t, b, Date.now()); return { typ: t, daten: b }; } catch { return null; }
 }
 async function hole(id) {
-  const r = lese.get(id); if (r?.daten) return r; if (id[0] !== 'u' || (r && Date.now() - r.at < WOCHE)) return null;
+  const r = lese.get(id); if (r?.daten) return r; const k = kurz.get(id); if (k) { if (nutzt.has(id)) { schreibe.run(id, k.typ, k.daten, Date.now()); kurz.delete(id); } return k; } if (id[0] === 'e' || (r && Date.now() - r.at < WOCHE)) return null;
   if (!laufend.has(id)) laufend.set(id, lade(id).finally(() => laufend.delete(id))); return laufend.get(id);
 }
 function eigenes(url) {
@@ -20,4 +22,4 @@ function eigenes(url) {
 }
 const aufraeumen = () => D.db.exec("DELETE FROM bilder WHERE id LIKE 'e%' AND id NOT IN (SELECT bild FROM geraete WHERE bild IS NOT NULL)");
 const fehlt = () => new Set(D.db.prepare('SELECT id FROM bilder WHERE daten IS NULL').all().map(x => x.id));
-module.exports = { hole, eigenes, aufraeumen, fehlt };
+module.exports = { nutzt, hole, eigenes, aufraeumen, fehlt };
