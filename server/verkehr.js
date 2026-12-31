@@ -1,5 +1,5 @@
 // Auswertungen aus der ClickHouse-Tabelle flows. NetFlow liefert je Richtung einen Eintrag; hier wird alles aus Sicht des eigenen Geräts gerechnet.
-const V = require('./verbindung'), U = require('./unifi');
+const V = require('./verbindung'), U = require('./unifi'), L = require('./leitung');
 const eigen = c => '(' + [['192.168.0.0', '192.168.255.255'], ['10.0.0.0', '10.255.255.255'], ['172.16.0.0', '172.31.255.255']].map(([a, b]) => `${c} BETWEEN toIPv6('::ffff:${a}') AND toIPv6('::ffff:${b}')`).join(' OR ') + ')';
 const VERK = `(SELECT TimeReceived t, ${eigen('DstAddr')} AS rein, if(rein, DstAddr, SrcAddr) AS g, if(rein, SrcAddr, DstAddr) AS z, if(rein, DstPort, SrcPort) AS gp, if(rein, SrcPort, DstPort) AS zp,
   if(rein, SrcAS, DstAS) AS asn, if(rein, SrcCountry, DstCountry) AS land, Proto AS proto, if(rein, Bytes, 0) AS dn, if(rein, 0, Bytes) AS up
@@ -32,7 +32,9 @@ const filter = f => { const w = [], p = {}; if (f.ip) { w.push('g = toIPv6({ip:S
 const lokal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 // Balken für letzte Stunde und freien Zeitraum: Länge der Abschnitte passt sich an
 async function reiheFrei(Z, f) {
-  const { w, p } = filter(f), { von, bis } = zeitraum(Z), L = bis - von, H = 3600, s = L <= 2 * H + 60 ? 300 : L <= 6 * H ? 900 : L <= 12 * H ? 1800 : L <= 48 * H ? H : L <= 62 * 86400 ? 't' : L <= 430 * 86400 ? 'w' : 'm';
+  const { w, p } = filter(f), { von, bis } = zeitraum(Z), LG = bis - von, H = 3600, ganz = !w, s = ganz && LG <= 2 * H + 60 ? 300 : ganz && LG <= 6 * H ? 900 : LG <= 12 * H ? 1800 : LG <= 48 * H ? H : LG <= 62 * 86400 ? 't' : LG <= 430 * 86400 ? 'w' : 'm';
+  // Unter einer Stunde Schrittweite sind die Leitungswerte genauer; je Gerät gibt es nur NetFlow, deshalb dort mindestens 30 Minuten
+  if (ganz && s < H) { const a = Math.floor(von / s) * s, r = await L.werte(a, Math.min(bis, jetztS()), s, async () => new Map()); if (r.seit) return { s, rows: r.rows.map(x => x.slice(0, 3)) }; }
   const b = typeof s === 'number' ? `intDiv(toUnixTimestamp(t), ${s}) * ${s}` : `toString(${{ t: 'toDate', w: 'toMonday', m: 'toStartOfMonth' }[s]}(t, 'Europe/Berlin'))`;
   const m = new Map((await V.ch(`SELECT ${b} AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { von, bis, ...p })).map(x => [String(x[0]), [+x[1], +x[2]]])), rows = [], ende = Math.min(bis, jetztS());
   if (typeof s === 'number') for (let t = Math.floor(von / s) * s; t < ende; t += s) rows.push([t, ...(m.get(String(t)) || [0, 0])]);
@@ -55,9 +57,8 @@ function takt(Z) {
 }
 const aktivitaet = Z => gemerkt(`k${zk(Z)}`, Z.r === 0 || Z.r === 3 ? 60000 : ms(Z), async () => {
   const { s, von, bis } = takt(Z);
-  const m = new Map((await V.ch(`SELECT ${von} + intDiv(toUnixTimestamp(t) - ${von}, ${s}) * ${s} AS b, sum(dn), sum(up) FROM ${VERK} GROUP BY b`, { von, bis })).map(x => [+x[0], [+x[1], +x[2]]])), [[a]] = await V.ch('SELECT toUnixTimestamp(min(TimeReceived)) FROM flows');
-  const rows = []; for (let t = von; t < bis; t += s) rows.push([t, ...(m.get(t) || [0, 0]), Math.min(s, bis - t)]);
-  return { schritt: s, seit: +a || null, rows };
+  const w = await L.werte(von, bis, s, async (a, b) => { try { return new Map((await V.ch(`SELECT intDiv(toUnixTimestamp(t), 3600) * 3600 AS b, sum(dn), sum(up) FROM ${VERK} GROUP BY b`, { von: a, bis: b })).map(x => [+x[0], [+x[1], +x[2]]])); } catch (e) { if (e.fehlt) return new Map(); throw e; } });
+  return { schritt: s, ...w };
 });
 // Wohin ein Gerät zuletzt am meisten geschickt oder geladen hat (für „Was gerade läuft“)
 const zuletzt = () => gemerkt('z', 20000, async () => { const n = Math.floor(Date.now() / 1000), m = {}; for (const [ip, a, nm] of await V.ch(`SELECT ${IP} AS ip, asn, any(${NAME}), sum(dn + up) AS s FROM ${VERK} WHERE asn > 0 GROUP BY g, asn ORDER BY s DESC LIMIT 1 BY g`, { von: n - 900, bis: n + 60 })) m[ip] = { as: a, n: kurz(nm) || 'AS' + a }; return m; });

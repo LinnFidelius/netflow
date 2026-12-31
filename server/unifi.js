@@ -1,5 +1,5 @@
 // Gerätenamen, Netze und Live-Raten aus UniFi
-const D = require('./db'), V = require('./verbindung');
+const D = require('./db'), V = require('./verbindung'), L = require('./leitung');
 const S = { live: null, err: null, verlauf: [], at: 0, namen: 0, gefragt: 0, lauf: null };
 V.beiAenderung(() => { S.at = 0; S.namen = 0; S.err = null; S.live = null; S.verlauf = []; });
 // Symbol aus Name und Hersteller raten; von Hand änderbar
@@ -27,7 +27,7 @@ function merke(ip, mac, name, t, netz) {
 // Durchsatz der Internetleitung: läuft immer mit, damit die Kurve beim Öffnen schon gefüllt ist
 const SPANNE = 3600000;
 const wan = dev => { const gw = dev.find(d => /^(ugw|udm|uxg|ucg)/.test(d.type || '')) || dev.find(d => d.wan1); return gw ? [gw.uplink, gw.wan1].find(x => x && x['rx_bytes-r'] != null) || null : null; };
-function punkt(w) { if (!w) return; const t = Date.now(), v = S.verlauf; if (v.length && t - v.at(-1)[2] < 3000) return; v.push([bit(w['rx_bytes-r']), bit(w['tx_bytes-r']), t]); while (v.length && t - v[0][2] > SPANNE) v.shift(); }
+function punkt(w) { if (!w) return; L.messung(w); const t = Date.now(), v = S.verlauf; if (v.length && t - v.at(-1)[2] < 3000) return; v.push([bit(w['rx_bytes-r']), bit(w['tx_bytes-r']), t]); while (v.length && t - v[0][2] > SPANNE) v.shift(); }
 let misst = false;
 async function messen() { if (misst || !V.conf().unifi.key || Date.now() - (S.verlauf.at(-1)?.[2] || 0) < 14000) return; misst = true; try { punkt(wan(await V.unifi('stat/device'))); } catch { /* nächster Versuch folgt */ } finally { misst = false; } }
 setInterval(messen, 15000).unref();
@@ -49,7 +49,7 @@ async function abruf() {
 }
 const auffrischen = max => (Date.now() - S.at < max ? null : (S.lauf ||= abruf()));
 // Zuschauer: alle 5 s frisch; ohne Zuschauer nur alle 5 min die Namen
-async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; return { live: S.live, err: S.err, verlauf: S.verlauf.filter(x => x[2] > ab) }; }
+async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; return { live: S.live, err: S.err, verlauf: [...(ab ? [] : L.vorher(S.verlauf[0]?.[2] || Date.now())), ...S.verlauf.filter(x => x[2] > ab)] }; }
 setInterval(() => { if (V.conf().unifi.key) auffrischen(300000); }, 30000).unref();
 const zahl = ip => ip.split('.').reduce((a, b) => a * 256 + +b, 0);
 function netzVon(ip) { const n = zahl(ip); let best = null, bb = -1; for (const z of D.db.prepare('SELECT * FROM netze').all()) { const [a, b] = z.subnetz.split('/'), k = 2 ** (32 - b); if (Math.floor(n / k) === Math.floor(zahl(a) / k) && +b > bb) { best = z.name; bb = +b; } } return best; }
