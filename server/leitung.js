@@ -14,20 +14,21 @@ function messung(w) {
   eigen.run(Math.floor(t / F) * F, d('rx'), d('tx'), dt);
 }
 async function bericht(art, s, zurueck) {
-  const ende = Date.now(), K = ['wan', 'wan2'], attrs = ['time', ...K.flatMap(k => [k + '-rx_bytes', k + '-tx_bytes'])];
-  for (const o of ['site', 'gw']) {
-    const l = (await V.unifi(`stat/report/${art}.${o}`, { attrs, start: ende - zurueck * 1000, end: ende })).filter(x => x.time && K.some(k => x[k + '-rx_bytes'] != null));
-    if (!l.length) continue; const n = jetzt();
-    D.db.exec('BEGIN'); try { for (const x of l) { const t = Math.floor(x.time / 1000 / s) * s, sum = r => K.reduce((a, k) => a + (Number(x[`${k}-${r}_bytes`]) || 0), 0); if (t + s <= n) fertig.run(s, t, sum('rx'), sum('tx'), s); } D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
-    return true;
+  const ende = Date.now(), K = ['wan', 'wan2'], at = k => k.flatMap(x => [x + '-rx_bytes', x + '-tx_bytes']); let grund = null;
+  // Je nach Version kennt UniFi die Werte am Standort oder am Gateway und lehnt unbekannte Felder ab
+  for (const [o, k] of [['site', K], ['gw', K], ['site', ['wan']], ['gw', ['wan']]]) {
+    let alle; try { alle = await V.unifi(`stat/report/${art}.${o}`, { attrs: ['time', ...at(k)], start: ende - zurueck * 1000, end: ende }); } catch (e) { grund = e.message; continue; }
+    const l = alle.filter(x => x.time && K.some(q => x[q + '-rx_bytes'] != null)); if (!l.length) { grund = `${art}.${o}: ${alle.length} Zeilen` + (alle[0] ? ', Felder ' + Object.keys(alle[0]).slice(0, 12).join(' ') : ''); continue; } const n = jetzt();
+    D.db.exec('BEGIN'); try { for (const x of l) { const t = Math.floor(x.time / 1000 / s) * s, sum = r => K.reduce((a, q) => a + (Number(x[`${q}-${r}_bytes`]) || 0), 0); if (t + s <= n) fertig.run(s, t, sum('rx'), sum('tx'), s); } D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
+    return 'ok';
   }
-  return false;
+  return grund || 'UniFi liefert keine Werte';
 }
 async function holen() {
   if (!V.conf().unifi.key) return; const n = jetzt(), a5 = n - S.at5 >= 240, aH = n - S.atH >= 1800; if (!a5 && !aH) return;
   try {
-    if (a5) { S.at5 = n; S.bericht = (await bericht('5minutes', F, S.voll5 ? 7200 : 7 * 86400)) ? 'ok' : 'UniFi liefert keine Werte'; if (S.bericht === 'ok') S.voll5 = true; }
-    if (aH) { S.atH = n; await bericht('hourly', H, S.vollH ? 86400 : 366 * 86400) && (S.vollH = true); }
+    if (a5) { S.at5 = n; S.bericht = await bericht('5minutes', F, S.voll5 ? 7200 : 7 * 86400); if (S.bericht === 'ok') S.voll5 = true; }
+    if (aH) { S.atH = n; if (await bericht('hourly', H, S.vollH ? 86400 : 366 * 86400) === 'ok') S.vollH = true; }
   } catch (e) { S.bericht = e.message; }
 }
 const auffrischen = () => (S.lauf ||= holen().finally(() => { S.lauf = null; }));

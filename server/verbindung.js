@@ -32,7 +32,7 @@ async function ch(sql, par = {}) {
 async function unifi(pfad, frage) {
   const c = conf().unifi; if (!c.key) throw Object.assign(new Error('UniFi ist noch nicht verbunden.'), { fehlt: 'unifi' });
   let r; try { r = await holen(c.url + '/proxy/network/api/s/default/' + pfad, { headers: { 'X-API-KEY': D.dec(c.key), Accept: 'application/json', ...(frage ? { 'Content-Type': 'application/json' } : {}) }, body: frage && JSON.stringify(frage), ms: frage ? 25000 : 10000 }); } catch (e) { throw new Error('UniFi: ' + netz(e)); }
-  if (r.status === 401 || r.status === 403) throw new Error('UniFi: Schlüssel passt nicht'); if (r.status !== 200) throw new Error('UniFi: Fehler ' + r.status);
+  if (r.status === 401 || r.status === 403) throw new Error('UniFi: Schlüssel passt nicht'); if (r.status !== 200) throw new Error('UniFi: Fehler ' + r.status + (frage ? ' ' + (/"msg"\s*:\s*"([^"]{1,80})"/.exec(r.text)?.[1] || '') : ''));
   try { return JSON.parse(r.text).data || []; } catch { throw new Error('UniFi: Unter der Adresse antwortet kein UniFi'); }
 }
 async function test(art) {

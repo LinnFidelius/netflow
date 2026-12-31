@@ -28,15 +28,20 @@ function merke(ip, mac, name, t, netz, foto, oui) {
 // Durchsatz der Internetleitung: läuft immer mit, damit die Kurve beim Öffnen schon gefüllt ist
 const SPANNE = 3600000;
 const wan = dev => { const gw = dev.find(d => /^(ugw|udm|uxg|ucg)/.test(d.type || '')) || dev.find(d => d.wan1); return gw ? [gw.uplink, gw.wan1].find(x => x && x['rx_bytes-r'] != null) || null : null; };
-function punkt(w) { if (!w) return; L.messung(w); const t = Date.now(), v = S.verlauf; if (v.length && t - v.at(-1)[2] < 3000) return; v.push([bit(w['rx_bytes-r']), bit(w['tx_bytes-r']), t]); while (v.length && t - v[0][2] > SPANNE) v.shift(); }
+function punkt(w) { if (!w) return; L.messung(w); const t = Date.now(), v = S.verlauf; if (v.length && t - v.at(-1)[2] < 1500) return; v.push([bit(w['rx_bytes-r']), bit(w['tx_bytes-r']), t]); while (v.length && t - v[0][2] > SPANNE) v.shift(); }
 let misst = false;
 async function messen() { if (misst || !V.conf().unifi.key || Date.now() - (S.verlauf.at(-1)?.[2] || 0) < 14000) return; misst = true; try { punkt(wan(await V.unifi('stat/device'))); } catch { /* nächster Versuch folgt */ } finally { misst = false; } }
 setInterval(messen, 15000).unref();
+// Zwischen den vollen Abrufen nur das Gateway fragen: wenig Last, dafür alle 2 s ein neuer Wert
+let gwMac = null, eilt = null;
+const schnell = () => (eilt ||= (async () => { try { const w = wan(await V.unifi('stat/device/' + gwMac)); if (w) { punkt(w); if (S.live) S.live = { ...S.live, at: Date.now(), dn: bit(w['rx_bytes-r']), up: bit(w['tx_bytes-r']) }; } else gwMac = null; } catch { gwMac = null; } finally { eilt = null; } })());
+// Ältere Punkte ausdünnen, damit die Stundenkurve schlank bleibt
+const duenn = v => { const g = Date.now() - 360000; let z = 0; return v.filter(x => x[2] > g || x[2] - z >= 10000 ? (z = x[2], true) : false); };
 const bit = x => Math.max(0, Number(x) || 0) * 8;
 async function abruf() {
   try {
     const [sta, dev] = await Promise.all([V.unifi('stat/sta'), V.unifi('stat/device')]);
-    const w0 = wan(dev), w = w0 || {}; punkt(w0);
+    const w0 = wan(dev), w = w0 || {}; gwMac = dev.find(d => /^(ugw|udm|uxg|ucg)/.test(d.type || '') && d.mac)?.mac || null; punkt(w0);
     // Aus Sicht des Geräts: was Switch oder WLAN zum Gerät senden (tx), ist dessen Download
     const g = sta.filter(c => c.ip).map(c => ({ ip: c.ip, dn: bit(c.is_wired ? c['wired-tx_bytes-r'] ?? c['tx_bytes-r'] : c['tx_bytes-r']), up: bit(c.is_wired ? c['wired-rx_bytes-r'] ?? c['rx_bytes-r'] : c['rx_bytes-r']) }));
     S.live = { at: Date.now(), dn: bit(w['rx_bytes-r']), up: bit(w['tx_bytes-r']), g }; S.err = null;
@@ -50,7 +55,7 @@ async function abruf() {
 }
 const auffrischen = max => (Date.now() - S.at < max ? null : (S.lauf ||= abruf()));
 // Zuschauer: alle 5 s frisch; ohne Zuschauer nur alle 5 min die Namen
-async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; return { live: S.live, err: S.err, verlauf: [...(ab ? [] : L.vorher(S.verlauf[0]?.[2] || Date.now())), ...S.verlauf.filter(x => x[2] > ab)] }; }
+async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; else if (!p && gwMac && Date.now() - (S.verlauf.at(-1)?.[2] || 0) > 1600) await schnell(); return { live: S.live, err: S.err, verlauf: [...(ab ? [] : L.vorher(S.verlauf[0]?.[2] || Date.now())), ...(ab ? S.verlauf.filter(x => x[2] > ab) : duenn(S.verlauf))] }; }
 setInterval(() => { if (V.conf().unifi.key) auffrischen(300000); }, 30000).unref();
 const zahl = ip => ip.split('.').reduce((a, b) => a * 256 + +b, 0);
 function netzVon(ip) { const n = zahl(ip); let best = null, bb = -1; for (const z of D.db.prepare('SELECT * FROM netze').all()) { const [a, b] = z.subnetz.split('/'), k = 2 ** (32 - b); if (Math.floor(n / k) === Math.floor(zahl(a) / k) && +b > bb) { best = z.name; bb = +b; } } return best; }

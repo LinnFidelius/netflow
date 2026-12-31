@@ -11,7 +11,7 @@ const zk = Z => (Z.r === 4 ? `4:${Z.von}:${Z.bis}` : Z.r), jetztS = () => Math.f
 function zeitraum(Z) { const r = Z.r; if (r === 3) return { von: jetztS() - 3600, bis: jetztS() + 60 }; if (r === 4) return { von: Z.von, bis: Z.bis }; const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
 const ALIAS = { 'Amazon.com': 'Amazon', 'Facebook': 'Meta', 'Akamai Technologies': 'Akamai', 'Netflix Streaming Services': 'Netflix', 'Valve': 'Steam (Valve)', 'Datacamp': 'Datacamp (CDN77)' };
 // Firmenzusätze weglassen, damit der bekannte Name übrig bleibt
-const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|Inc|Ltd|Limited|GmbH( & Co\.? KG)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
+const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|PBC|Inc|Ltd|Limited|GmbH( & Co\.? KG)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
 const speicher = new Map(); V.beiAenderung(() => speicher.clear());
 // Ergebnis merken: sofort das letzte zeigen und im Hintergrund erneuern
 function gemerkt(k, ms, f) {
