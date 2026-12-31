@@ -1,0 +1,23 @@
+// Bilder der Geräte: Produktfotos, die UniFi über die Gerätekennung zuordnet (u<Kennung>), und selbst hochgeladene (e<Prüfsumme>).
+// Alles liegt in der eigenen Datenbank, damit die tägliche Sicherung es mitnimmt und das Handy nichts von außen lädt.
+const crypto = require('crypto'), D = require('./db');
+const QUELLE = process.env.BILD_QUELLE || 'https://static.ui.com/fingerprint/0/', MAX = 3e6, WOCHE = 6048e5;
+D.db.exec('CREATE TABLE IF NOT EXISTS bilder (id TEXT PRIMARY KEY, typ TEXT NOT NULL, daten BLOB, at INTEGER NOT NULL)');
+for (const [n, t] of [['foto', 'INTEGER'], ['bild', 'TEXT']]) if (!D.db.prepare("SELECT 1 FROM pragma_table_info('geraete') WHERE name=?").get(n)) D.db.exec(`ALTER TABLE geraete ADD COLUMN ${n} ${t}`);
+const lese = D.db.prepare('SELECT typ, daten, at FROM bilder WHERE id=?'), schreibe = D.db.prepare('INSERT INTO bilder(id,typ,daten,at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET typ=excluded.typ, daten=excluded.daten, at=excluded.at');
+const ART = b => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : b.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
+const laufend = new Map();
+async function lade(id) {
+  try { const r = await fetch(QUELLE + id.slice(1) + '_257x257.png', { signal: AbortSignal.timeout(10000) }); if (r.status === 404 || r.status === 403) { schreibe.run(id, '', null, Date.now()); return null; } if (!r.ok) return null; const b = Buffer.from(await r.arrayBuffer()), t = ART(b); if (!t || b.length > MAX) { schreibe.run(id, '', null, Date.now()); return null; } schreibe.run(id, t, b, Date.now()); return { typ: t, daten: b }; } catch { return null; }
+}
+async function hole(id) {
+  const r = lese.get(id); if (r?.daten) return r; if (id[0] !== 'u' || (r && Date.now() - r.at < WOCHE)) return null;
+  if (!laufend.has(id)) laufend.set(id, lade(id).finally(() => laufend.delete(id))); return laufend.get(id);
+}
+function eigenes(url) {
+  const m = /^data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(url || ''), b = m && Buffer.from(m[1], 'base64'), t = b && ART(b); if (!t) throw new Error('Das Bild ist nicht lesbar.'); if (b.length > MAX) throw new Error('Das Bild ist zu groß.');
+  const id = 'e' + crypto.createHash('sha256').update(b).digest('hex').slice(0, 16); schreibe.run(id, t, b, Date.now()); return id;
+}
+const aufraeumen = () => D.db.exec("DELETE FROM bilder WHERE id LIKE 'e%' AND id NOT IN (SELECT bild FROM geraete WHERE bild IS NOT NULL)");
+const fehlt = () => new Set(D.db.prepare('SELECT id FROM bilder WHERE daten IS NULL').all().map(x => x.id));
+module.exports = { hole, eigenes, aufraeumen, fehlt };
