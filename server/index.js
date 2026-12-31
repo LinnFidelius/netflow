@@ -72,12 +72,13 @@ async function api(req, res, p, q) {
   if (p === '/api/verbindung' && m === 'GET') return send(res, 200, { ...V.offen(), backup: D.get('backup_last', null), backup_err: D.get('backup_error', null) });
   if ((mm = /^\/api\/verbindung\/(ch|unifi)$/.exec(p)) && m === 'PUT') { try { V.speichern(mm[1], await body(req)); return send(res, 200, { ok: true, text: await V.test(mm[1]) }); } catch (e) { return send(res, 200, { ok: false, text: e.message }); } }
   if ((mm = /^\/api\/geraet\/([\d.]+)$/.exec(p)) && m === 'PUT' && ipOk(mm[1])) { const b = await body(req), n = String(b.name || '').trim().slice(0, 60) || null, t = U.typen.includes(b.typ) ? b.typ : null; D.db.prepare('INSERT INTO geraete(ip,eigen,typ_eigen) VALUES(?,?,?) ON CONFLICT(ip) DO UPDATE SET eigen=excluded.eigen, typ_eigen=excluded.typ_eigen').run(mm[1], n, t); return send(res, 200, { ok: true, geraete: U.geraete() }); }
-  const r = Math.max(0, Math.min(2, +q.get('r') || 0)), f = { ip: ipOk(q.get('ip')), as: q.get('as') ? +q.get('as') || 0 : undefined, land: /^[A-Z]{2}$/.test(q.get('land') || '') ? q.get('land') : undefined };
+  const Z = { r: Math.max(0, Math.min(4, Math.trunc(+q.get('r')) || 0)) }; if (Z.r === 4) { Z.von = Math.trunc(+q.get('von')); Z.bis = Math.trunc(+q.get('bis')); if (!(Z.von > 0 && Z.bis > Z.von && Z.bis < 4e9 && Z.von < Date.now() / 1000)) return send(res, 400, { error: 'Der Zeitraum ist ungültig.' }); }
+  const f = { ip: ipOk(q.get('ip')), as: q.get('as') ? +q.get('as') || 0 : undefined, land: /^[A-Z]{2}$/.test(q.get('land') || '') ? q.get('land') : undefined };
   try {
-    if (p === '/api/daten') { const w = await K.wuerfel(r), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r, ...w, geraete: G }); }
-    if (p === '/api/reihe') return send(res, 200, await K.reihe(r, f));
-    if (p === '/api/aktivitaet') return send(res, 200, await K.aktivitaet(r));
-    if (p === '/api/live') { const l = await U.live(); let z = {}; try { z = await K.zuletzt(); } catch {} return send(res, 200, { ...l, ziel: z }); }
+    if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G }); }
+    if (p === '/api/reihe') return send(res, 200, await K.reihe(Z, f));
+    if (p === '/api/aktivitaet') return send(res, 200, await K.aktivitaet(Z));
+    if (p === '/api/live') { const l = await U.live(+q.get('ab') || 0); let z = {}; try { z = await K.zuletzt(); } catch {} return send(res, 200, { ...l, ziel: z }); }
     if (p === '/api/verbindungen') { const l = k => (q.get(k) || '').split('|').filter(Boolean).slice(0, 20); return send(res, 200, await K.verbindungen({ q: q.get('q') || '', ...f, netze: l('netze'), ohne: l('ohne'), vor: +q.get('vor') || undefined, max: Math.min(200, +q.get('max') || 60) })); }
     if (p === '/api/speicher') return send(res, 200, await K.speicherInfo());
   } catch (e) { return send(res, 424, { error: e.message, fehlt: e.fehlt }); }

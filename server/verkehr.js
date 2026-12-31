@@ -6,7 +6,9 @@ const VERK = `(SELECT TimeReceived t, ${eigen('DstAddr')} AS rein, if(rein, DstA
   FROM flows WHERE TimeReceived >= toDateTime({von:UInt32}) AND TimeReceived < toDateTime({bis:UInt32}) AND ${eigen('DstAddr')} != ${eigen('SrcAddr')})`;
 const IP = "replaceOne(IPv6NumToString(g), '::ffff:', '')", ZIP = "replaceOne(IPv6NumToString(z), '::ffff:', '')", LAND = "replaceAll(toString(land), '\\0', '')", NAME = "dictGetOrDefault('asns', 'name', toUInt64(asn), '')";
 const TAGE = { 0: 1, 1: 7, 2: 30 };
-function zeitraum(r) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
+// Zeitraum: 0 heute, 1 sieben Tage, 2 dreißig Tage, 3 letzte Stunde, 4 frei gewählt (von, bis in Sekunden)
+const zk = Z => (Z.r === 4 ? `4:${Z.von}:${Z.bis}` : Z.r), jetztS = () => Math.floor(Date.now() / 1000);
+function zeitraum(Z) { const r = Z.r; if (r === 3) return { von: jetztS() - 3600, bis: jetztS() + 60 }; if (r === 4) return { von: Z.von, bis: Z.bis }; const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
 const ALIAS = { 'Amazon.com': 'Amazon', 'Facebook': 'Meta', 'Akamai Technologies': 'Akamai', 'Netflix Streaming Services': 'Netflix', 'Valve': 'Steam (Valve)', 'Datacamp': 'Datacamp (CDN77)' };
 // Firmenzusätze weglassen, damit der bekannte Name übrig bleibt
 const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|Inc|Ltd|Limited|GmbH( & Co\.? KG)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
@@ -18,27 +20,43 @@ function gemerkt(k, ms, f) {
   if (speicher.size > 300) speicher.delete(speicher.keys().next().value);
   return e.v !== undefined && jetzt - e.at < ms * 6 ? Promise.resolve(e.v) : e.p || Promise.resolve(e.v);
 }
-const tagKey = () => new Date().toDateString(), ms = r => (r === 0 ? 20000 : 300000);
+const tagKey = () => new Date().toDateString(), ms = Z => (Z.r === 0 || Z.r === 3 || (Z.r === 4 && Z.bis > jetztS() - 600) ? 20000 : 300000);
 // Würfel Gerät × Anbieter × Land; viele kleine Reste (z. B. Portscans) werden je Gerät zusammengefasst
-const wuerfel = r => gemerkt(`w${r}|${tagKey()}`, ms(r), async () => {
-  const rows = await V.ch(`SELECT ${IP} AS ip, asn, ${LAND} AS l, any(${NAME}) AS nm, sum(dn) AS d, sum(up) AS u, count() AS n FROM ${VERK} GROUP BY g, asn, land ORDER BY d + u DESC`, zeitraum(r)), as = {}, out = [], rest = new Map();
+const wuerfel = Z => gemerkt(`w${zk(Z)}|${tagKey()}`, ms(Z), async () => {
+  const rows = await V.ch(`SELECT ${IP} AS ip, asn, ${LAND} AS l, any(${NAME}) AS nm, sum(dn) AS d, sum(up) AS u, count() AS n FROM ${VERK} GROUP BY g, asn, land ORDER BY d + u DESC`, zeitraum(Z)), as = {}, out = [], rest = new Map();
   rows.forEach(([ip, a, l, nm, d, u, n], i) => { d = +d; u = +u; n = +n; if (i < 1500) { if (a) as[a] ||= kurz(nm) || 'AS' + a; out.push([ip, a, l, d, u, n]); } else { const x = rest.get(ip) || [ip, -1, '', 0, 0, 0]; x[3] += d; x[4] += u; x[5] += n; rest.set(ip, x); } });
   const [[t]] = await V.ch('SELECT toUnixTimestamp(min(TimeReceived)) FROM flows');
   return { rows: [...out, ...rest.values()], as, seit: +t || null, at: Date.now() };
 });
 const filter = f => { const w = [], p = {}; if (f.ip) { w.push('g = toIPv6({ip:String})'); p.ip = '::ffff:' + f.ip; } if (f.as != null) { w.push('asn = {as:UInt32}'); p.as = f.as; } if (f.land) { w.push('land = {land:String}'); p.land = f.land; } return { w: w.length ? ' WHERE ' + w.join(' AND ') : '', p }; };
-const reihe = (r, f) => gemerkt(`r${r}|${tagKey()}|${JSON.stringify(f)}`, ms(r), async () => {
-  const { w, p } = filter(f), rows = await V.ch(`SELECT ${r ? "toString(toDate(t, 'Europe/Berlin'))" : "toHour(t, 'Europe/Berlin')"} AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { ...zeitraum(r), ...p }), m = new Map(rows.map(x => [String(x[0]), [+x[1], +x[2]]])), out = [];
+const lokal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// Balken für letzte Stunde und freien Zeitraum: Länge der Abschnitte passt sich an
+async function reiheFrei(Z, f) {
+  const { w, p } = filter(f), { von, bis } = zeitraum(Z), L = bis - von, H = 3600, s = L <= 2 * H + 60 ? 300 : L <= 6 * H ? 900 : L <= 12 * H ? 1800 : L <= 48 * H ? H : L <= 62 * 86400 ? 't' : L <= 430 * 86400 ? 'w' : 'm';
+  const b = typeof s === 'number' ? `intDiv(toUnixTimestamp(t), ${s}) * ${s}` : `toString(${{ t: 'toDate', w: 'toMonday', m: 'toStartOfMonth' }[s]}(t, 'Europe/Berlin'))`;
+  const m = new Map((await V.ch(`SELECT ${b} AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { von, bis, ...p })).map(x => [String(x[0]), [+x[1], +x[2]]])), rows = [], ende = Math.min(bis, jetztS());
+  if (typeof s === 'number') for (let t = Math.floor(von / s) * s; t < ende; t += s) rows.push([t, ...(m.get(String(t)) || [0, 0])]);
+  else { const d = new Date(von * 1000); d.setHours(0, 0, 0, 0); if (s === 'w') d.setDate(d.getDate() - (d.getDay() + 6) % 7); if (s === 'm') d.setDate(1); for (; d / 1000 < ende; s === 'm' ? d.setMonth(d.getMonth() + 1) : d.setDate(d.getDate() + (s === 'w' ? 7 : 1))) rows.push([lokal(d), ...(m.get(lokal(d)) || [0, 0])]); }
+  return { s, rows };
+}
+const reihe = (Z, f) => gemerkt(`r${zk(Z)}|${tagKey()}|${JSON.stringify(f)}`, ms(Z), async () => {
+  const r = Z.r; if (r > 2) return reiheFrei(Z, f);
+  const { w, p } = filter(f), rows = await V.ch(`SELECT ${r ? "toString(toDate(t, 'Europe/Berlin'))" : "toHour(t, 'Europe/Berlin')"} AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { ...zeitraum(Z), ...p }), m = new Map(rows.map(x => [String(x[0]), [+x[1], +x[2]]])), out = [];
   if (!r) for (let h = 0; h < 24; h++) out.push([h, ...(m.get(String(h)) || [0, 0])]);
   else for (let i = TAGE[r] - 1; i >= 0; i--) { const d = new Date(); d.setHours(12); d.setDate(d.getDate() - i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; out.push([k, ...(m.get(k) || [0, 0])]); }
-  return out;
+  return { s: r ? 't' : 'h', rows: out };
 });
 // Internetaktivität: Rate in gleich langen Abschnitten bis zum letzten vollen Abschnitt
-const TAKT = { 0: [600, 144], 1: [3600, 168], 2: [14400, 180] };
-const aktivitaet = r => gemerkt(`k${r}`, r ? 300000 : 60000, async () => {
-  const [s, n] = TAKT[r] || TAKT[0], bis = Math.floor(Date.now() / 1000 / s) * s, von = bis - s * n;
-  const m = new Map((await V.ch(`SELECT intDiv(toUnixTimestamp(t), ${s}) * ${s} AS b, sum(dn), sum(up) FROM ${VERK} GROUP BY b`, { von, bis })).map(x => [+x[0], [+x[1], +x[2]]])), [[a]] = await V.ch('SELECT toUnixTimestamp(min(TimeReceived)) FROM flows');
-  const rows = []; for (let t = von; t < bis; t += s) rows.push([t, ...(m.get(t) || [0, 0])]);
+const TAKT = { 0: [600, 144], 1: [3600, 168], 2: [14400, 180], 3: [300, 12] };
+function takt(Z) {
+  if (Z.r !== 4) { const [s, n] = TAKT[Z.r], bis = Math.floor(jetztS() / s) * s; return { s, bis, von: bis - s * n }; }
+  const bis = Math.min(Z.bis, jetztS()), L = bis - Z.von, s = [300, 600, 1800, 3600, 7200, 14400, 43200, 86400].find(x => L / x <= 200) || Math.ceil(L / 86400 / 200) * 86400;
+  return { s, bis, von: Z.von };
+}
+const aktivitaet = Z => gemerkt(`k${zk(Z)}`, Z.r === 0 || Z.r === 3 ? 60000 : ms(Z), async () => {
+  const { s, von, bis } = takt(Z);
+  const m = new Map((await V.ch(`SELECT ${von} + intDiv(toUnixTimestamp(t) - ${von}, ${s}) * ${s} AS b, sum(dn), sum(up) FROM ${VERK} GROUP BY b`, { von, bis })).map(x => [+x[0], [+x[1], +x[2]]])), [[a]] = await V.ch('SELECT toUnixTimestamp(min(TimeReceived)) FROM flows');
+  const rows = []; for (let t = von; t < bis; t += s) rows.push([t, ...(m.get(t) || [0, 0]), Math.min(s, bis - t)]);
   return { schritt: s, seit: +a || null, rows };
 });
 // Wohin ein Gerät zuletzt am meisten geschickt oder geladen hat (für „Was gerade läuft“)

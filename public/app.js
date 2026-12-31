@@ -13,9 +13,14 @@
   const PAL = ['#9AC1E4', '#F8CBAD', '#C6E0B4', '#FFE8A2', '#CCCCFF', '#FF9999', '#BCDFCE', '#FFCCFF', '#FFCC99', '#99CCCC', '#CCCC99', '#FFCCCC', '#D9DEF2', '#FFFFCC', '#CCFFFF', '#CCFFCC'], NC = ['#9AC1E4', '#C6E0B4', '#FFE8A2', '#CCCCFF', '#F8CBAD', '#BCDFCE', '#FFCCFF', '#99CCCC'];
   // Farben der Reihe nach vergeben (größte zuerst) und je Gerät merken, damit sich Nachbarn unterscheiden und nichts die Farbe wechselt
   const FB = LS.get('farben', {}), farbe = k => { k = String(k); if (FB[k] === undefined) { const art = x => (/^[al]/.test(x) ? x[0] : 'g'), a = art(k); FB[k] = Object.keys(FB).filter(x => art(x) === a).length; clearTimeout(farbe.t); farbe.t = setTimeout(() => LS.set('farben', FB), 500); } return PAL[FB[k] % PAL.length]; };
-  const RG = ['Heute', '7 Tage', '30 Tage'];
-  const S = { tab: 'start', rg: LS.get('rg', 0), by: LS.get('by', 'a'), zt: 'a', sort: LS.get('sort', 'd'), q: {}, nets: {}, sel: null, bar: {}, d: {}, live: null, conn: null, user: null, ver: null };
-  for (const r of [0, 1, 2]) { const c = LS.get('d' + r); if (c && Date.now() - c.at < 864e5 && (r || new Date(c.at).toDateString() === new Date().toDateString())) S.d[r] = c; }
+  // Zeiträume in Anzeigereihenfolge; 4 = frei gewählt (S.frei)
+  const RG = [[3, '1 Std'], [0, 'Heute'], [1, '7 Tage'], [2, '30 Tage'], [4, 'Frei']];
+  const S = { tab: 'start', rg: LS.get('rg', 0), frei: LS.get('frei'), by: LS.get('by', 'a'), zt: 'a', sort: LS.get('sort', 'd'), q: {}, nets: {}, sel: null, bar: {}, d: {}, live: null, conn: null, user: null, ver: null };
+  if (S.rg === 4 && !S.frei) S.rg = 0;
+  // Schlüssel für Zwischenspeicher und Abfrage des gewählten Zeitraums
+  const RK = (r = S.rg) => r === 4 ? `4:${S.frei.von}:${S.frei.bis}` : r, RQ = (r = S.rg) => r === 4 ? `r=4&von=${S.frei.von}&bis=${S.frei.bis}` : 'r=' + r;
+  const RT = () => { const f = t => new Date(t * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }); return S.rg === 4 ? `${f(S.frei.von)} bis ${f(S.frei.bis)} Uhr` : ''; };
+  for (const r of [0, 1, 2, 3]) { const c = LS.get('d' + r); if (c && Date.now() - c.at < (r === 3 ? 6e5 : 864e5) && (r || new Date(c.at).toDateString() === new Date().toDateString())) S.d[r] = c; }
 
   // ---------- Server ----------
   let aus = false;
@@ -51,6 +56,7 @@
     if (Date.now() - warn < 2200) { skip = 1; return history.back(); } warn = Date.now(); toast('Nochmal Zurück zum Beenden'); history.pushState({ nf: 0 }, '');
   });
   addEventListener('keydown', e => { if (e.key === 'Escape' && stack.length) { e.preventDefault(); zu(); } });
+  window.DATUM = Object.assign(window.DATUM || {}, { push: (el, off) => { push(el, { off }); return () => zu(); } }); // Kalender und Scrollrad (datum.js)
   function dlg(t, html, bt = []) { const e = document.createElement('div'); e.className = 'dlgw'; e.innerHTML = `<div class="dlg" role="dialog"><div class="hd"><h2>${esc(t)}</h2><button class="back" data-zu aria-label="Schließen">×</button></div>${html}${bt.length ? `<div class="bt">${bt.map((b, i) => `<button class="btn ${b[1]}" data-n="${i}">${b[0]}</button>`).join('')}</div>` : ''}</div>`; let f; push(e, { off: () => f?.() }); e.addEventListener('wheel', v => v.target === e && v.preventDefault(), { passive: false }); e.onclick = v => { if (v.target === e || v.target.closest('[data-zu]')) zu(); const b = v.target.closest('[data-n]'); if (b) { f = bt[+b.dataset.n][2]; zu(); } }; return e; }
   const frage = (t, x, bt) => dlg(t, x ? `<p>${esc(x)}</p>` : '', bt);
   function seite(t, html, o = {}) { const e = document.createElement('div'); e.className = 'full'; e.innerHTML = `<div class="fh"><button class="back" data-zu aria-label="Zurück">‹</button><h2>${esc(t)}</h2></div><div class="fb ${o.eng === false ? '' : 'eng'}">${html}</div>${o.bar ? `<div class="act">${o.bar}</div>` : ''}`; e.addEventListener('click', v => { if (v.target.closest('.fh [data-zu]')) zu(); }); push(e, o); return e; }
@@ -59,16 +65,16 @@
   document.addEventListener('click', e => { const x = e.target.closest('[data-leer]'); if (x) { const i = x.parentNode.querySelector('input'); i.value = ''; i.focus(); i.dispatchEvent(new Event('input', { bubbles: true })); } });
 
   // ---------- Daten ----------
-  const D = () => S.d[S.rg], G = ip => D()?.geraete[ip] || S.d[0]?.geraete[ip] || { n: ip, t: 'pc', z: 'Unbekannt', o: '' };
+  const D = () => S.d[RK()], G = ip => D()?.geraete[ip] || S.d[0]?.geraete[ip] || { n: ip, t: 'pc', z: 'Unbekannt', o: '' };
   const A = a => +a === -1 ? 'Viele kleine Ziele' : +a === 0 ? 'Ohne Anbieter' : D()?.as[a] || S.d[0]?.as[a] || S.asn?.[a] || 'AS' + a;
   const agg = (k, f) => { const m = new Map; for (const r of D()?.rows || []) if (!f || f(r)) { const x = r[k]; let o = m.get(x); if (!o) m.set(x, o = { k: x, d: 0, u: 0, n: 0 }); o.d += r[3]; o.u += r[4]; o.n += r[5]; } return [...m.values()].sort((a, b) => b.d + b.u - a.d - a.u); };
   const laeuft = {};
   async function laden(r = S.rg, still) {
-    if (laeuft[r]) return laeuft[r];
-    return laeuft[r] = (async () => { try { const d = await api('daten?r=' + r), alt = S.d[r]; const neu = !alt || alt.at !== d.at; S.d[r] = d; S.fehler = null; if (neu) { const j = JSON.stringify(d); if (j.length < 6e5) LS.set('d' + r, d); if (r === S.rg) neuZeichnen(); } } catch (e) { if (!e.offline) { S.fehler = e; if (r === S.rg && !still) neuZeichnen(); } } finally { laeuft[r] = null; } })();
+    const k = RK(r), q = RQ(r); if (laeuft[k]) return laeuft[k];
+    return laeuft[k] = (async () => { try { const d = await api('daten?' + q), alt = S.d[k]; const neu = !alt || alt.at !== d.at; if (r === 4 && k !== RK(4)) return; S.d[k] = d; S.fehler = null; if (neu) { if (r !== 4 && JSON.stringify(d).length < 6e5) LS.set('d' + r, d); if (k === RK()) neuZeichnen(); } } catch (e) { if (!e.offline) { S.fehler = e; if (k === RK() && !still) neuZeichnen(); } } finally { delete laeuft[k]; } })();
   }
   const RH = new Map();
-  async function reihe(key, q) { const k = S.rg + key, r = S.rg; const c = RH.get(k); if (c && Date.now() - c.at < (r ? 3e5 : 2e4)) return c.v; const v = await api(`reihe?r=${r}${q}`); RH.set(k, { v, at: Date.now() }); return v; }
+  async function reihe(key, q) { const k = RK() + '|' + key; const c = RH.get(k); if (c && Date.now() - c.at < (S.rg === 1 || S.rg === 2 ? 3e5 : 2e4)) return c.v; const v = await api(`reihe?${RQ()}${q}`); if (RH.size > 60) RH.delete(RH.keys().next().value); RH.set(k, { v, at: Date.now() }); return v; }
   const inEingabe = () => /INPUT|TEXTAREA/.test(document.activeElement?.tagName || '');
   function neuZeichnen() { if (!S.user) return; if (!inEingabe() && S.tab !== 'conn' && S.tab !== 'more') draw(true); else kopf(); for (const l of stack) l.neu?.(); }
 
@@ -82,19 +88,19 @@
   const lRows = (a, m = mx(a)) => a.map(o => row('l' + o.k, 'net', farbe('l' + o.k), land(o.k), agg(1, r => r[2] === o.k).slice(0, 3).map(x => A(x.k)).join(', '), o, m)).join('');
   const leer = () => S.fehler ? hinweis() : D() ? '<div class="empty">Für diesen Zeitraum liegen noch keine Daten vor</div>' : '<div class="empty">Daten werden geladen …</div>';
   const hinweis = () => `<div class="note"><b>${S.fehler.fehlt ? 'Noch nicht verbunden' : 'Keine Daten'}</b><br>${esc(S.fehler.message)}<br><button class="btn" data-mehr="verb">Zu den Verbindungen</button></div>`;
-  const segRg = () => RG.map((r, i) => `<button data-rg="${i}" class="${i === S.rg ? 'on' : ''}">${r}</button>`).join('');
+  const segRg = () => RG.map(([i, r]) => `<button data-rg="${i}" class="${i === S.rg ? 'on' : ''}">${r}</button>`).join('');
   // Balken mit Achsen; jeder Balken lässt sich ablesen
   async function bars(box, key, q) {
-    const sk = key + S.rg, malen = v => {
+    const sk = key + '|' + RK(), malen = j => { const v = j.rows, s0 = j.s, zahl = typeof s0 === 'number', hm = t => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }), tm = x => new Date(x + 'T12:00').toLocaleDateString('de-DE', s0 === 'm' ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'numeric' });
       const w = box.clientWidth, h = 190, l = 58, b = 24; if (!w) return; const n = v.length, top = Math.max(...v.map(o => o[1] + o[2]), 1), e = 10 ** Math.floor(Math.log10(top)), M = [1, 2, 5, 10].map(x => x * e).find(x => x >= top), bw = (w - l) / n, y = x => (h - b) * (1 - x / M) + 6 * (x / M), sel = S.bar[sk];
-      const lab = i => typeof v[i][0] === 'number' ? v[i][0] + ' bis ' + (v[i][0] + 1) + ' Uhr' : new Date(v[i][0] + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }), st = n === 24 ? 6 : n === 7 ? (w < 420 ? 2 : 1) : 6; let s = '';
+      const mehrT = zahl && n && v[n - 1][0] - v[0][0] > 72000, lab = i => zahl ? `${mehrT ? new Date(v[i][0] * 1000).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }) + ', ' : ''}${hm(v[i][0])} bis ${hm(v[i][0] + s0)} Uhr` : s0 === 'w' ? 'Woche ab ' + tm(v[i][0]) : s0 === 'm' ? new Date(v[i][0] + 'T12:00').toLocaleDateString('de-DE', { month: 'long', year: 'numeric' }) : s0 === 'h' ? v[i][0] + ' bis ' + (v[i][0] + 1) + ' Uhr' : new Date(v[i][0] + 'T12:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }), st = S.rg > 2 ? Math.ceil(n / (w < 420 ? 4 : 8)) : n === 24 ? 6 : n === 7 ? (w < 420 ? 2 : 1) : 6; let s = '';
       for (let g = 0; g < 3; g++) { const x = M * g / 2; s += `<line x1="${l}" x2="${w}" y1="${y(x)}" y2="${y(x)}" stroke="var(--line)"/><text x="${l - 6}" y="${y(x) + 4}" text-anchor="end">${g ? gb(x) : '0'}</text>`; }
-      v.forEach((o, i) => { const x = l + i * bw + bw * .14, z = bw * .72, a = y(o[1]), c = y(o[1] + o[2]); s += `<g data-b="${i}" style="cursor:pointer" opacity="${sel == null || sel === i ? 1 : .35}"><rect x="${l + i * bw}" width="${bw}" height="${h}" fill="transparent"/><rect x="${x}" y="${a}" width="${z}" height="${y(0) - a}" fill="var(--dn)" rx="2"/><rect x="${x}" y="${c}" width="${z}" height="${Math.max(0, a - c)}" fill="var(--up)" rx="2"/></g>`; if (i % st === 0) s += `<text x="${l + i * bw + bw / 2}" y="${h - 4}" text-anchor="middle">${n === 24 ? v[i][0] : new Date(v[i][0] + 'T12:00').toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' })}</text>`; });
-      box.innerHTML = `<svg width="${w}" height="${h}" style="display:block" role="img" aria-label="Datenmenge im Verlauf">${s}</svg><div class="read"><span>${sel == null || !v[sel] ? `<span class="dim">${n === 24 ? 'Uhrzeit' : 'Tag'} antippen, um die Werte abzulesen</span>` : `<b>${lab(sel)}</b><br>Download ${gb(v[sel][1])} · Upload ${gb(v[sel][2])}`}</span></div>`;
-      box.onclick = ev => { const g = ev.target.closest('[data-b]'); if (g) { const i = +g.dataset.b; S.bar[sk] = S.bar[sk] === i ? null : i; malen(v); } };
+      v.forEach((o, i) => { const x = l + i * bw + bw * .14, z = bw * .72, a = y(o[1]), c = y(o[1] + o[2]); s += `<g data-b="${i}" style="cursor:pointer" opacity="${sel == null || sel === i ? 1 : .35}"><rect x="${l + i * bw}" width="${bw}" height="${h}" fill="transparent"/><rect x="${x}" y="${a}" width="${z}" height="${y(0) - a}" fill="var(--dn)" rx="2"/><rect x="${x}" y="${c}" width="${z}" height="${Math.max(0, a - c)}" fill="var(--up)" rx="2"/></g>`; if (i % st === 0) s += `<text x="${l + i * bw + bw / 2}" y="${h - 4}" text-anchor="middle">${s0 === 'h' ? v[i][0] : zahl ? hm(v[i][0]) : tm(v[i][0])}</text>`; });
+      box.innerHTML = `<svg width="${w}" height="${h}" style="display:block" role="img" aria-label="Datenmenge im Verlauf">${s}</svg><div class="read"><span>${sel == null || !v[sel] ? `<span class="dim">${s0 === 'h' || zahl ? 'Uhrzeit' : { t: 'Tag', w: 'Woche', m: 'Monat' }[s0]} antippen, um die Werte abzulesen</span>` : `<b>${lab(sel)}</b><br>Download ${gb(v[sel][1])} · Upload ${gb(v[sel][2])}`}</span></div>`;
+      box.onclick = ev => { const g = ev.target.closest('[data-b]'); if (g) { const i = +g.dataset.b; S.bar[sk] = S.bar[sk] === i ? null : i; malen(j); } };
     };
-    const c = RH.get(S.rg + key); if (c) malen(c.v); else if (!box.children.length) box.innerHTML = '<div class="empty">Wird geladen …</div>'; const r = S.rg;
-    try { const v = await reihe(key, q); if (r === S.rg && box.isConnected && v !== c?.v) malen(v); } catch (e) { if (!c && box.isConnected) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    const c = RH.get(RK() + '|' + key); if (c) malen(c.v); else if (!box.children.length) box.innerHTML = '<div class="empty">Wird geladen …</div>'; const r = RK();
+    try { const v = await reihe(key, q); if (r === RK() && box.isConnected && v !== c?.v) malen(v); } catch (e) { if (!c && box.isConnected) box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
   // Flussbild Gerät → Ziel
   function sankey() {
@@ -112,28 +118,31 @@
   // ---------- Internetaktivität ----------
   const AK = {}; let aks = null;
   function aktMalen() {
-    const box = $('#ak'), d = AK[S.rg]; if (!box) return; if (!d) { box.innerHTML = `<div class="empty">${S.fehler ? esc(S.fehler.message) : 'Wird geladen …'}</div>`; return; }
-    const w = box.clientWidth, h = 176, l = 44, bo = h - 22; if (!w) return; const v = d.rows, s = d.schritt, n = v.length, r = i => [v[i][1] * 8 / s / 1e6, v[i][2] * 8 / s / 1e6], top = Math.max(.5, ...v.map((_, i) => Math.max(...r(i)))), e = 10 ** Math.floor(Math.log10(top)), M = [1, 1.5, 2, 3, 5, 7.5, 10].map(x => x * e).find(x => x >= top), y = x => bo - x / M * (bo - 10), x = i => l + (i + .5) / n * (w - l - 2), erst = Math.max(0, v.findIndex(o => o[0] + s > (d.seit || 0)));
+    const box = $('#ak'), d = AK[RK()]; if (!box) return; if (!d) { box.innerHTML = `<div class="empty">${S.fehler ? esc(S.fehler.message) : 'Wird geladen …'}</div>`; return; }
+    const w = box.clientWidth, h = 176, l = 44, bo = h - 22; if (!w) return; const v = d.rows, s = d.schritt, n = v.length, r = i => [v[i][1] * 8 / (v[i][3] || s) / 1e6, v[i][2] * 8 / (v[i][3] || s) / 1e6], top = Math.max(.5, ...v.map((_, i) => Math.max(...r(i)))), e = 10 ** Math.floor(Math.log10(top)), M = [1, 1.5, 2, 3, 5, 7.5, 10].map(x => x * e).find(x => x >= top), y = x => bo - x / M * (bo - 10), x = i => l + (i + .5) / n * (w - l - 2), erst = Math.max(0, v.findIndex(o => o[0] + s > (d.seit || 0)));
     let o = ''; for (let g = 0; g < 3; g++) { const q = M * g / 2; o += `<line x1="${l}" x2="${w}" y1="${y(q)}" y2="${y(q)}" stroke="var(--line)"/><text x="${l - 6}" y="${y(q) + 4}" text-anchor="end">${nf(q, q && M < 30 ? 1 : 0)}</text>`; }
-    const D0 = t => new Date(t * 1000), tag = S.rg ? { day: 'numeric', month: 'numeric' } : 0, jede = S.rg === 2 ? (w < 600 ? 7 : 3) : S.rg === 1 ? (w < 420 ? 2 : 1) : 6; let z = 0;
-    for (let i = 0; i < n; i++) { const t = D0(v[i][0]), p = D0(v[i][0] - s), neu = tag ? t.getDate() !== p.getDate() : t.getHours() !== p.getHours() && t.getHours() % jede === 0; if (!neu || (tag && z++ % jede)) continue; const px = x(i); if (px < l + 14 || px > w - 18) continue; o += `<line x1="${px}" x2="${px}" y1="10" y2="${bo}" stroke="var(--line)" stroke-dasharray="3 4"/><text x="${px}" y="${h - 5}" text-anchor="middle">${tag ? t.toLocaleDateString('de-DE', tag) : String(t.getHours()).padStart(2, '0') + ':00'}</text>`; }
+    const D0 = t => new Date(t * 1000), tag = S.rg === 1 || S.rg === 2 ? { day: 'numeric', month: 'numeric' } : 0, jede = S.rg === 2 ? (w < 600 ? 7 : 3) : S.rg === 1 ? (w < 420 ? 2 : 1) : 6; let z = 0;
+    // Letzte Stunde und freier Zeitraum: Beschriftung passend zur Länge
+    const ganz = n * s, T = [300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 432e3, 604800, 1209600, 2592e3, 5184e3, 7776e3, 15552e3].find(q => ganz / q <= (w < 600 ? 4 : 9)) || 31536e3, lz = t => t - D0(t).getTimezoneOffset() * 60;
+    if (S.rg > 2) for (let i = 0; i < n; i++) { const t = v[i][0]; if (Math.floor(lz(t) / T) === Math.floor(lz(t - s) / T)) continue; const px = x(i), d1 = D0(t); if (px < l + 14 || px > w - 18) continue; const dat = T >= 86400 || (ganz > 72000 && !d1.getHours() && !d1.getMinutes()); o += `<line x1="${px}" x2="${px}" y1="10" y2="${bo}" stroke="var(--line)" stroke-dasharray="3 4"/><text x="${px}" y="${h - 5}" text-anchor="middle">${dat ? d1.toLocaleDateString('de-DE', { day: 'numeric', month: 'numeric' }) : d1.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })}</text>`; }
+    else for (let i = 0; i < n; i++) { const t = D0(v[i][0]), p = D0(v[i][0] - s), neu = tag ? t.getDate() !== p.getDate() : t.getHours() !== p.getHours() && t.getHours() % jede === 0; if (!neu || (tag && z++ % jede)) continue; const px = x(i); if (px < l + 14 || px > w - 18) continue; o += `<line x1="${px}" x2="${px}" y1="10" y2="${bo}" stroke="var(--line)" stroke-dasharray="3 4"/><text x="${px}" y="${h - 5}" text-anchor="middle">${tag ? t.toLocaleDateString('de-DE', tag) : String(t.getHours()).padStart(2, '0') + ':00'}</text>`; }
     for (const j of [0, 1]) { let p = ''; for (let i = erst; i < n; i++) p += (p ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(r(i)[j]).toFixed(1); if (p) o += `<path d="${p}L${x(n - 1)} ${bo}L${x(erst)} ${bo}Z" fill="var(--${j ? 'up' : 'dn'})" opacity=".35"/><path d="${p}" fill="none" style="stroke:var(--${j ? 'upl' : 'dnl'})" stroke-width="1.8" stroke-linejoin="round"/>`; }
     const i = aks == null ? -1 : v.findIndex(q => q[0] === aks); if (i >= 0) o += `<line x1="${x(i)}" x2="${x(i)}" y1="6" y2="${bo}" stroke="var(--fg)" stroke-dasharray="3 3"/>`;
     const sum = k => v.reduce((a, q) => a + q[k], 0), uhr = t => D0(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-    box.innerHTML = `<div class="sum"><span><i style="background:var(--dn)"></i>Download<b>${gb(sum(1))}</b></span><span><i style="background:var(--up)"></i>Upload<b>${gb(sum(2))}</b></span><span class="dim">Skala in Mbit/s</span></div><svg width="${w}" height="${h}" role="img" aria-label="Internetaktivität in Mbit/s">${o}</svg><div class="read"><span>${i < 0 ? '<span class="dim">Zeitpunkt antippen, um die Werte abzulesen</span>' : `<b>${S.rg ? D0(v[i][0]).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }) + ', ' : ''}${uhr(v[i][0])} bis ${uhr(v[i][0] + s)} Uhr</b><br>↓ ${nf(r(i)[0], 1)} · ↑ ${nf(r(i)[1], 1)} Mbit/s (${gb(v[i][1])} und ${gb(v[i][2])})`}</span></div>`;
+    box.innerHTML = `<div class="sum"><span><i style="background:var(--dn)"></i>Download<b>${gb(sum(1))}</b></span><span><i style="background:var(--up)"></i>Upload<b>${gb(sum(2))}</b></span><span class="dim">Skala in Mbit/s</span></div><svg width="${w}" height="${h}" role="img" aria-label="Internetaktivität in Mbit/s">${o}</svg><div class="read"><span>${i < 0 ? '<span class="dim">Zeitpunkt antippen, um die Werte abzulesen</span>' : `<b>${S.rg && S.rg !== 3 ? D0(v[i][0]).toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' }) + ', ' : ''}${s >= 86400 ? uhr(v[i][0]) + ' Uhr, ' + (s > 86400 ? s / 86400 + ' Tage' : '1 Tag') : `${uhr(v[i][0])} bis ${uhr(v[i][0] + (v[i][3] || s))} Uhr`}</b><br>↓ ${nf(r(i)[0], 1)} · ↑ ${nf(r(i)[1], 1)} Mbit/s (${gb(v[i][1])} und ${gb(v[i][2])})`}</span></div>`;
     const wahl = ev => { const b = $('svg', box).getBoundingClientRect(), q = Math.floor((ev.clientX - b.left - l * b.width / w) / (b.width * (w - l - 2) / w) * n); return v[Math.max(0, Math.min(n - 1, q))][0]; };
     $('svg', box).onclick = ev => { const t = wahl(ev); aks = aks === t ? null : t; aktMalen(); };
   }
-  async function akt() { if (S.tab !== 'start' || !S.user) return; const r = S.rg; aktMalen(); akt.at = Date.now(); try { const d = await api('aktivitaet?r=' + r), a = AK[r]; AK[r] = d; if (r === S.rg && (!a || JSON.stringify(a) !== JSON.stringify(d))) { aktMalen(); LS.set('ak' + r, d); } } catch (e) { const b = $('#ak'); if (b && !AK[r]) b.innerHTML = `<div class="empty">${esc(e.message)}</div>`; } }
-  akt.at = 0; for (const r of [0, 1, 2]) { const c = LS.get('ak' + r); if (c?.rows?.length && Date.now() / 1000 - c.rows.at(-1)[0] < 86400) AK[r] = c; }
+  async function akt() { if (S.tab !== 'start' || !S.user) return; const r = RK(), frei = S.rg === 4; aktMalen(); akt.at = Date.now(); try { const d = await api('aktivitaet?' + RQ()), a = AK[r]; AK[r] = d; if (r === RK() && (!a || JSON.stringify(a) !== JSON.stringify(d))) { aktMalen(); if (!frei) LS.set('ak' + r, d); } } catch (e) { const b = $('#ak'); if (b && !AK[r]) b.innerHTML = `<div class="empty">${esc(e.message)}</div>`; } }
+  akt.at = 0; for (const r of [0, 1, 2, 3]) { const c = LS.get('ak' + r); if (c?.rows?.length && Date.now() / 1000 - c.rows.at(-1)[0] < (r === 3 ? 1200 : 86400)) AK[r] = c; }
 
   // ---------- Live ----------
-  const LZ = 9e5; let pts = [], ls = null, LV = [], lvAt = 0;
+  let LZ = 9e5; let pts = [], ls = null, LV = [], lvAt = 0;
   function liveMalen() {
-    const el = $('#lc'); if (!el || S.tab !== 'start') return; const L = S.live, p = L?.live;
+    const el = $('#lc'); if (!el || S.tab !== 'start') return; LZ = S.rg === 3 ? 36e5 : 9e5; const pt = pts.filter(q => Date.now() - q[2] < LZ); const L = S.live, p = L?.live;
     $('#ld').textContent = p ? mb(p.dn) : '–'; $('#lu').textContent = p ? mb(p.up) : '–';
-    const w = el.clientWidth, h = 96, l = 40, M = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].find(x => x >= Math.max(.5, ...pts.map(q => Math.max(q[0], q[1]) / 1e6))) || 10000, now = Date.now(), x = t => l + (1 - (now - t) / LZ) * (w - l - 4), y = v => 80 - v / 1e6 / M * 72, ln = j => pts.map((q, i) => (i ? 'L' : 'M') + x(q[2]).toFixed(1) + ' ' + y(q[j]).toFixed(1)).join('');
-    el.innerHTML = `${pts.length > 1 ? [0, 1].map(j => `<path d="${ln(j)}L${x(pts.at(-1)[2])} 80L${x(pts[0][2])} 80Z" fill="var(--${j ? 'up' : 'dn'})" opacity=".35"/><path d="${ln(j)}" fill="none" style="stroke:var(--${j ? 'upl' : 'dnl'})" stroke-width="2" stroke-linejoin="round"/>`).join('') : ''}<line x1="${l}" x2="${w}" y1="80" y2="80" stroke="var(--dim)" opacity=".4"/><text x="${l - 6}" y="13" text-anchor="end">${nf(M)}</text><text x="${l - 6}" y="84" text-anchor="end">0</text><text x="${l}" y="95">vor 15 min</text><text x="${w - 2}" y="95" text-anchor="end">jetzt</text>${ls ? `<line x1="${x(ls[2])}" x2="${x(ls[2])}" y1="4" y2="80" stroke="var(--fg)" stroke-dasharray="3 3"/>` : ''}`;
+    const w = el.clientWidth, h = 96, l = 40, M = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000].find(x => x >= Math.max(.5, ...pt.map(q => Math.max(q[0], q[1]) / 1e6))) || 10000, now = Date.now(), x = t => l + (1 - (now - t) / LZ) * (w - l - 4), y = v => 80 - v / 1e6 / M * 72, ln = j => pt.map((q, i) => (i ? 'L' : 'M') + x(q[2]).toFixed(1) + ' ' + y(q[j]).toFixed(1)).join('');
+    el.innerHTML = `${pt.length > 1 ? [0, 1].map(j => `<path d="${ln(j)}L${x(pt.at(-1)[2])} 80L${x(pt[0][2])} 80Z" fill="var(--${j ? 'up' : 'dn'})" opacity=".35"/><path d="${ln(j)}" fill="none" style="stroke:var(--${j ? 'upl' : 'dnl'})" stroke-width="2" stroke-linejoin="round"/>`).join('') : ''}<line x1="${l}" x2="${w}" y1="80" y2="80" stroke="var(--dim)" opacity=".4"/><text x="${l - 6}" y="13" text-anchor="end">${nf(M)}</text><text x="${l - 6}" y="84" text-anchor="end">0</text><text x="${l}" y="95">vor ${LZ / 6e4} min</text><text x="${w - 2}" y="95" text-anchor="end">jetzt</text>${ls ? `<line x1="${x(ls[2])}" x2="${x(ls[2])}" y1="4" y2="80" stroke="var(--fg)" stroke-dasharray="3 3"/>` : ''}`;
     $('#lr').textContent = ls ? `${new Date(ls[2]).toLocaleTimeString('de-DE')}: ↓ ${nf(ls[0] / 1e6, 1)} · ↑ ${nf(ls[1] / 1e6, 1)} Mbit/s` : L?.err && !p ? L.err : '';
     // Reihenfolge nur alle 30 s neu, damit nichts springt
     const g = new Map((p?.g || []).map(o => [o.ip, o])), sum = o => o ? o.dn + o.up : 0;
@@ -143,7 +152,7 @@
     const m = Math.max(...LV.map(i => sum(g.get(i))), 1);
     $$('[data-ip]', box).forEach(e => { const o = g.get(e.dataset.ip) || { dn: 0, up: 0 }, z = L.ziel?.[e.dataset.ip]; $('b', e).textContent = mb(o.dn); $('.u', e).textContent = '↑ ' + mb(o.up); $('.nm', e).textContent = G(e.dataset.ip).n; $('.zi', e).textContent = z ? 'zuletzt ' + z.n : G(e.dataset.ip).z; const b = $$('.bar i', e); b[0].style.width = o.dn / m * 100 + '%'; b[1].style.width = o.up / m * 100 + '%'; });
   }
-  let lt; async function live() { clearTimeout(lt); if (!S.user) return; if (!document.hidden && S.tab === 'start') { try { const j = await api('live', { ms: 15000 }); S.live = j; pts = (j.verlauf || []).filter(q => Date.now() - q[2] < LZ); if (ls) ls = pts.find(q => q[2] === ls[2]) || null; if (Date.now() - akt.at > 6e4) akt(); liveMalen(); } catch { /* nächster Versuch folgt */ } } lt = setTimeout(live, 5000); }
+  let lt; async function live() { clearTimeout(lt); if (!S.user) return; if (!document.hidden && S.tab === 'start') { try { const j = await api('live?ab=' + (pts.at(-1)?.[2] || 0), { ms: 15000 }); S.live = j; pts = [...pts, ...(j.verlauf || []).filter(q => q[2] > (pts.at(-1)?.[2] || 0))].filter(q => Date.now() - q[2] < 36e5); if (ls) ls = pts.find(q => q[2] === ls[2]) || null; if (Date.now() - akt.at > 6e4) akt(); liveMalen(); } catch { /* nächster Versuch folgt */ } } lt = setTimeout(live, 5000); }
 
   // ---------- Verbindungen ----------
   const netze = () => [...new Set(Object.values(D()?.geraete || S.d[0]?.geraete || {}).map(g => g.z))].filter(z => z !== 'Unbekannt').sort((a, b) => a.localeCompare(b, 'de'));
@@ -163,7 +172,7 @@
   const netCh = () => `<div class="chips">${netze().map((n, i) => `<button class="chip ${S.nets[n] === 1 ? 'on' : S.nets[n] === -1 ? 'no' : ''}" data-net="${esc(n)}"><i style="background:${NC[i % NC.length]}"></i>${esc(n)}</button>`).join('')}</div>`;
   const nrm = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), find = (q, t) => nrm(q || '').split(/\s+/).every(x => x[0] === '-' && x[1] ? !nrm(t).includes(x.slice(1)) : nrm(t).includes(x));
   const VW = {
-    start: () => (S.fehler && !D() ? hinweis() : '') + `<div class="grid"><section class="card wide"><div class="hd"><h2>Internetaktivität</h2><span class="dim">${['24 Stunden', '7 Tage', '30 Tage'][S.rg]}</span><button class="info" data-i="akt" aria-label="Erklärung">i</button></div><div class="ak" id="ak"></div></section><section class="card"><div class="hd"><h2>Was gerade läuft</h2><span class="dim">Mbit/s</span><button class="info" data-i="live" aria-label="Erklärung">i</button></div><div id="lv"></div></section>
+    start: () => (S.fehler && !D() ? hinweis() : '') + `<div class="grid"><section class="card wide"><div class="hd"><h2>Internetaktivität</h2><span class="dim">${['24 Stunden', '7 Tage', '30 Tage', '1 Stunde', 'frei gewählt'][S.rg]}</span><button class="info" data-i="akt" aria-label="Erklärung">i</button></div><div class="ak" id="ak"></div></section><section class="card"><div class="hd"><h2>Was gerade läuft</h2><span class="dim">Mbit/s</span><button class="info" data-i="live" aria-label="Erklärung">i</button></div><div id="lv"></div></section>
       <section class="card"><div class="hd"><h2>Geräte nach Datenmenge</h2><button class="lnk" data-tab="dev">Alle ›</button></div>${gRows(agg(0).slice(0, 6)) || leer()}</section>
       <section class="card wide"><div class="hd"><h2>Wohin die Daten gehen</h2><div class="seg"><button data-by="a" class="${S.by === 'a' ? 'on' : ''}">Anbieter</button><button data-by="l" class="${S.by === 'l' ? 'on' : ''}">Länder</button></div></div>${agg(0).length ? '<svg id="sk" role="img" aria-label="Datenmenge von Geräten zu Zielen"></svg><div class="read" id="skr"></div>' : leer()}</section>
       <section class="card wide"><div class="hd"><h2>Verlauf</h2></div><div class="bx" data-bars="" data-bq=""></div></section></div>`,
@@ -179,15 +188,15 @@
   const mRow = (k, i, t, s) => `<button class="row" data-mehr="${k}"><span class="ic" style="background:#D9DEF2">${ico(i)}</span><span><span class="nm">${t}</span>${s ? `<br><span class="sub">${esc(s)}</span>` : ''}</span><span class="dim">›</span></button>`;
   const TB = { start: ['Netflow', 'Start', 'st', '#9AC1E4', '#dcebf7', '#26323f'], dev: ['Geräte', 'Geräte', 'pc', '#C6E0B4', '#e6f2de', '#2b3626'], ziel: ['Ziele', 'Ziele', 'net', '#F8CBAD', '#fdebe0', '#3b2e27'], conn: ['Verbindungen', 'Verlauf', 'list', '#CCCCFF', '#ebebff', '#2d2d3d'], more: ['Mehr', 'Mehr', 'more', '#FFE8A2', '#fff5d6', '#38321f'] };
   function shell() {
-    $app.innerHTML = `<header><div class="wrap"><div class="top"><img src="/icons/icon-192.png" alt=""><h1 id="ttl"></h1><span class="tag" id="seit" hidden></span><span class="tag" id="off" ${aus ? '' : 'hidden'}>offline</span></div><div class="live" id="live"><div><b id="ld">–</b><span><i style="background:var(--dn)"></i>Download Mbit/s</span></div><div><b id="lu">–</b><span><i style="background:var(--up)"></i>Upload Mbit/s</span></div><div id="lcw"><svg id="lc" role="img" aria-label="Durchsatz der letzten 15 Minuten"></svg><div id="lr"></div></div></div></div></header><main id="main"></main><div class="seg" id="rng"></div><nav>${Object.entries(TB).map(([k, v]) => `<button data-tab="${k}">${ico(v[2])}${v[1]}</button>`).join('')}</nav>`;
+    $app.innerHTML = `<header><div class="wrap"><div class="top"><img src="/icons/icon-192.png" alt=""><h1 id="ttl"></h1><span class="tag" id="seit" hidden></span><span class="tag" id="off" ${aus ? '' : 'hidden'}>offline</span></div><div class="live" id="live"><div><b id="ld">–</b><span><i style="background:var(--dn)"></i>Download Mbit/s</span></div><div><b id="lu">–</b><span><i style="background:var(--up)"></i>Upload Mbit/s</span></div><div id="lcw"><svg id="lc" role="img" aria-label="Durchsatz der Internetleitung"></svg><div id="lr"></div></div></div></div></header><main id="main"></main><div class="seg" id="rng"></div><nav>${Object.entries(TB).map(([k, v]) => `<button data-tab="${k}">${ico(v[2])}${v[1]}</button>`).join('')}</nav>`;
     $('#lc').onclick = ev => { if (ls || !pts.length) ls = null; else { const b = $('#lc').getBoundingClientRect(), t = Date.now() - (1 - (ev.clientX - b.left - 40) / (b.width - 44)) * LZ; ls = pts.reduce((a, q) => Math.abs(q[2] - t) < Math.abs(a[2] - t) ? q : a); } liveMalen(); };
   }
   // „Daten seit“ nur zeigen, solange der gewählte Zeitraum noch nicht gefüllt ist
-  function kopf() { const e = $('#seit'), s = D()?.seit, tage = [1, 7, 30][S.rg], d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - tage + 1); if (e) { e.hidden = !(s && s * 1000 > +d + 6e4 && S.tab !== 'more' && S.tab !== 'conn'); if (s) e.textContent = 'seit ' + zeit(s); } }
+  function kopf() { const e = $('#seit'), s = D()?.seit, tage = [1, 7, 30][S.rg]; let d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - tage + 1); if (S.rg === 3) d = Date.now() - 36e5; if (S.rg === 4) d = S.frei.von * 1000; if (e) { e.hidden = !(s && s * 1000 > +d + 6e4 && S.tab !== 'more' && S.tab !== 'conn'); if (s) e.textContent = 'seit ' + zeit(s); } }
   const pos = {};
   function draw(halt) {
     const t = TB[S.tab], y = scrollY, st = document.documentElement.style, m = $('#main'); if (!m) return; $('#ttl').textContent = t[0]; $('#live').hidden = S.tab !== 'start'; st.setProperty('--shc', t[3]); st.setProperty('--c1', `light-dark(${t[4]},${t[5]})`); st.setProperty('--c2', `light-dark(${t[3]},#1d1f26)`);
-    const cx = $('.chips', m)?.scrollLeft || 0, lv = $('#lv'), ak = $('#ak'); m.innerHTML = VW[S.tab](); if ($('.chips', m)) $('.chips', m).scrollLeft = cx; $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab)); $('#rng').innerHTML = segRg(); $('#rng').hidden = S.tab === 'more' || S.tab === 'conn'; kopf();
+    const cx = $('.chips', m)?.scrollLeft || 0, lv = $('#lv'), ak = $('#ak'); m.innerHTML = (S.rg === 4 && ['start', 'dev', 'ziel'].includes(S.tab) ? `<p class="dim rt">${RT()}</p>` : '') + VW[S.tab](); if ($('.chips', m)) $('.chips', m).scrollLeft = cx; $$('nav button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab)); $('#rng').innerHTML = segRg(); $('#rng').hidden = S.tab === 'more' || S.tab === 'conn'; kopf();
     if (halt && lv && $('#lv')) $('#lv').replaceWith(lv);
     if (halt && ak && $('#ak')) $('#ak').replaceWith(ak); diag(m); akt(); sankey(); liveMalen(); if (S.tab === 'conn') connMalen(); if (halt) scrollTo(0, y);
   }
@@ -197,11 +206,23 @@
     pos[S.tab] = [scrollY, Date.now()]; S.tab = t; draw(); const p = pos[t]; scrollTo(0, p && Date.now() - p[1] < 6e5 ? p[0] : 0); if (t === 'conn') connLaden(); if (t === 'start') live();
   }
 
+  // ---------- Zeitraum ----------
+  function setRg(r) { S.rg = r; LS.set('rg', r); S.sel = null; aks = null; ls = null; draw(true); for (const l of stack) l.neu?.(); laden(); }
+  function freiWaehlen() {
+    const p2 = n => String(n).padStart(2, '0'), T = d => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`, U = d => `${p2(d.getHours())}:${p2(d.getMinutes())}`, g = new Date(); g.setDate(g.getDate() - 1); g.setHours(0, 0, 0, 0);
+    const a = S.frei ? new Date(S.frei.von * 1000) : g, b = S.frei ? new Date(S.frei.bis * 1000) : new Date(), heute = T(new Date()), seit = Object.values(S.d).find(d => d.seit)?.seit;
+    const z = (t, k, d) => `<div><span class="fl">${t}</span><div class="zw"><div><label hidden>${t}, Datum</label><input type="date" name="${k}d" value="${T(d)}" max="${heute}" data-must data-kurz></div><div><label hidden>${t}, Uhrzeit</label><input type="time" name="${k}t" value="${U(d)}" data-must></div></div></div>`;
+    const el = seite('Zeitraum wählen', `<section class="card">${z('Von', 'v', a)}${z('Bis', 'b', b)}<div class="st">${seit ? 'Daten gibt es seit ' + new Date(seit * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' Uhr' : ''}</div></section>`, { bar: '<button class="btn p" data-save>Anzeigen</button>' }), l = stack.at(-1), w = () => ['vd', 'vt', 'bd', 'bt'].map(n => $(`[name=${n}]`, el).value), w0 = w().join();
+    l.dirty = () => w().join() !== w0;
+    l.save = () => { const [vd, vt, bd, bt] = w(), von = Math.floor(new Date(`${vd}T${vt}`) / 1000), bis = Math.floor(new Date(`${bd}T${bt}`) / 1000), st = $('.st', el), f = von >= Date.now() / 1000 ? 'Der Anfang liegt in der Zukunft.' : bis <= von ? 'Das Ende muss nach dem Anfang liegen.' : bis - von < 300 ? 'Bitte mindestens 5 Minuten wählen.' : ''; if (f) { st.textContent = f; st.className = 'st bad'; return; } if (S.frei) { delete S.d[RK(4)]; delete AK[RK(4)]; } S.frei = { von, bis }; LS.set('frei', S.frei); l.dirty = null; l.off = () => setRg(4); zu(); };
+    $('[data-save]', el).onclick = l.save;
+  }
+
   // ---------- Einzelseiten ----------
   function detail(go) {
     const t = go[0], id = go.slice(1), a = t === 'a' ? +id : id, f = t === 'g' ? r => r[0] === id : t === 'a' ? r => r[1] === a : r => r[2] === id, q = t === 'g' ? '&ip=' + id : t === 'a' ? '&as=' + id : '&land=' + id, titel = () => t === 'g' ? G(id).n : t === 'a' ? A(a) : land(id); let cs = null;
     const html = () => { const s = agg(0, f).reduce((x, o) => ({ d: x.d + o.d, u: x.u + o.u }), { d: 0, u: 0 }), z = agg(t === 'g' ? 1 : 0, f), g = G(id), l = t === 'a' ? laenderVon(a).map(land) : [];
-      return `<div class="seg" style="margin-bottom:12px;max-width:380px">${segRg()}</div><p class="dim" style="margin:0 4px 12px">${t === 'g' ? `${esc(g.z)} · ${id}${g.e && g.o ? ' · in UniFi „' + esc(g.o) + '“' : ''}` : t === 'a' ? (a > 0 ? `Netz AS${id}${l.length ? ' · ' + esc(l.slice(0, 4).join(', ')) : ''}` : a ? 'Zusammengefasste Ziele mit sehr wenig Daten, zum Beispiel Suchläufe von außen' : 'Zu diesen Adressen ist kein Anbieter bekannt') : ''}</p>
+      return `<div class="seg rg5" style="margin-bottom:12px;max-width:400px">${segRg()}</div>${S.rg === 4 ? `<p class="dim rt">${RT()}</p>` : ''}<p class="dim" style="margin:0 4px 12px">${t === 'g' ? `${esc(g.z)} · ${id}${g.e && g.o ? ' · in UniFi „' + esc(g.o) + '“' : ''}` : t === 'a' ? (a > 0 ? `Netz AS${id}${l.length ? ' · ' + esc(l.slice(0, 4).join(', ')) : ''}` : a ? 'Zusammengefasste Ziele mit sehr wenig Daten, zum Beispiel Suchläufe von außen' : 'Zu diesen Adressen ist kein Anbieter bekannt') : ''}</p>
       <div class="kp"><div><b>${gb(s.d)}</b>Download</div><div><b>${gb(s.u)}</b>Upload</div><div><b>${nf(z.length)}</b>${t === 'g' ? 'Anbieter' : z.length === 1 ? 'Gerät' : 'Geräte'}</div></div>
       <div class="grid">${a === -1 ? '' : `<section class="card wide"><div class="hd"><h2>Verlauf</h2></div><div class="bx" data-bars="${esc(go)}" data-bq="${q}"></div></section>`}<section class="card"><div class="hd"><h2>${t === 'g' ? 'Wohin' : 'Welche Geräte'}</h2></div>${(t === 'g' ? aRows(z.slice(0, 40), mx(z), id) : gRows(z.slice(0, 40))) || leer()}</section>${a === -1 ? '' : `<section class="card"><div class="hd"><h2>Letzte Verbindungen</h2>${a === 0 ? '' : '<button class="lnk" data-alle>Alle ›</button>'}</div><div data-cs>${csHtml()}</div></section>`}</div>`; };
     const csHtml = () => cs === null ? '<div class="empty">Wird geladen …</div>' : cs.map(cRow).join('') || '<div class="empty">Noch keine</div>';
@@ -241,7 +262,7 @@
     ab() { frage('Abmelden?', 'Du wirst auf diesem Gerät abgemeldet.', [['Abbrechen', '', () => {}], ['Abmelden', 'p', async () => { try { await api('logout', { m: 'POST', b: {} }); } catch { /* egal */ } abgemeldet(); }]]); }
   };
   const INFO = {
-    akt: ['Internetaktivität', 'Wie stark die Internetleitung im gewählten Zeitraum ausgelastet war, als Durchschnitt über jeweils 10 Minuten (7 Tage: 1 Stunde, 30 Tage: 4 Stunden). Darüber steht die gesamte Datenmenge. Lange Verbindungen meldet das Gateway etwa alle fünf Minuten, kurze Spitzen erscheinen deshalb flacher als in der Live-Kurve oben.'],
+    akt: ['Internetaktivität', 'Wie stark die Internetleitung im gewählten Zeitraum ausgelastet war, als Durchschnitt über jeweils 10 Minuten (1 Stunde: 5 Minuten, 7 Tage: 1 Stunde, 30 Tage: 4 Stunden, freier Zeitraum: je nach Länge). Darüber steht die gesamte Datenmenge. Lange Verbindungen meldet das Gateway etwa alle fünf Minuten, kurze Spitzen erscheinen deshalb flacher als in der Live-Kurve oben.'],
     live: ['Was gerade läuft', 'Die aktuelle Rate je Gerät kommt aus UniFi und enthält auch Verkehr im Heimnetz, zum Beispiel eine Sicherung auf den Server. „Zuletzt“ nennt den Anbieter, mit dem das Gerät in den letzten 15 Minuten am meisten ausgetauscht hat.'],
     suche: ['Suche', 'Alle Wörter müssen vorkommen. Ein Minus davor schließt ein Wort aus, zum Beispiel -Google.'],
     csuche: ['Suche', 'Alle Wörter müssen vorkommen: Gerät, Netz, Anbieter, Land, IP-Adresse oder Port. Ein Minus davor schließt aus, Anführungszeichen halten Wörter zusammen. Beispiel: USA -Google 443. Netze lassen sich durch langes Drücken ausschließen.'],
@@ -253,7 +274,7 @@
   document.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b || !S.user) return; const d = b.dataset;
     if (d.go) detail(d.go); else if (d.tab) tab(d.tab); else if (d.mehr) MEHR[d.mehr](); else if (d.i) dlg(INFO[d.i][0], `<p>${INFO[d.i][1]}</p>`); else if (d.c) verbindung(JSON.parse(d.c)); else if ('mehrc' in d) { b.disabled = true; b.textContent = 'Wird geladen …'; connLaden(true); }
-    else if (d.rg) { S.rg = +d.rg; LS.set('rg', S.rg); S.sel = null; draw(true); for (const l of stack) l.neu?.(); laden(); }
+    else if (d.rg) { if (+d.rg === 4) freiWaehlen(); else setRg(+d.rg); }
     else if (d.by) { S.by = d.by; LS.set('by', d.by); S.sel = null; $$('button', b.parentNode).forEach(x => x.classList.toggle('on', x === b)); sankey(); } else if (d.sort) { S.sort = d.sort; LS.set('sort', d.sort); $('#li').innerHTML = VL.dev(); } else if (d.zt) { S.zt = d.zt; $('#li').innerHTML = VL.ziel(); }
     else if (d.net !== undefined) { if (lpN) { lpN = null; return; } netSetzen(d.net, S.nets[d.net] ? 0 : 1); }
   });
@@ -268,7 +289,7 @@
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', thema);
 
   // ---------- Anmeldung und Start ----------
-  function abgemeldet() { S.user = null; LS.set('me', null); for (const r of [0, 1, 2]) { LS.set('d' + r, null); LS.set('ak' + r, null); delete AK[r]; } S.d = {}; S.live = null; pts = []; while (stack.length) pop(); login(); }
+  function abgemeldet() { S.user = null; LS.set('me', null); for (const r of [0, 1, 2, 3]) { LS.set('d' + r, null); LS.set('ak' + r, null); delete AK[r]; } S.d = {}; S.live = null; pts = []; while (stack.length) pop(); login(); }
   function login(ohne) {
     $app.innerHTML = `<div class="login"><img src="/icons/icon-192.png" alt=""><h1>Netflow</h1><form class="card" novalidate>${feld('Name', 'name', LS.get('name', ''), 'autocomplete="username" autocapitalize="off"')}${feld('Passwort', 'pw', '', 'type="password" autocomplete="current-password"')}<button class="btn p w">Anmelden</button>${ohne ? '<div class="st">Es ist noch kein Passwort gesetzt. Das geht einmalig auf dem Server, siehe Anleitung.</div>' : ''}</form></div>`;
     const f = $('form', $app), b = $('.btn', f); f.onsubmit = async e => { e.preventDefault(); const n = f.elements.name.value.trim(), p = f.elements.pw.value; if (!n || !p) return toast('Bitte Name und Passwort eingeben.'); b.disabled = true; try { await api('login', { m: 'POST', b: { name: n, password: p } }); LS.set('name', n); start(); } catch (x) { b.disabled = false; toast(x.message); } };
@@ -281,6 +302,6 @@
   let reg, hatte = !!navigator.serviceWorker?.controller; const neueVersion = v => { if (v && v !== V) reg?.update().catch(() => {}); };
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').then(r => { reg = r; }, () => {}); navigator.serviceWorker.addEventListener('controllerchange', () => { if (!hatte) { hatte = true; return; } if (stack.some(l => l.dirty?.())) return; toast('Neue Version wird geladen …'); setTimeout(() => location.reload(), 500); }); }
   document.addEventListener('visibilitychange', () => { if (document.hidden) { use = use || Date.now(); return; } ruhe(); if (S.user) { laden(S.rg, true); live(); api('health', { ms: 6000 }).then(j => neueVersion(j.version), () => {}); } });
-  setInterval(() => { if (!document.hidden && S.user && (S.rg === 0 || Date.now() - (D()?.at || 0) > 3e5)) laden(S.rg, true); }, 30000);
+  setInterval(() => { if (!document.hidden && S.user && (S.rg === 0 || S.rg === 3 || Date.now() - (D()?.at || 0) > 3e5)) laden(S.rg, true); }, 30000);
   try { history.scrollRestoration = 'manual'; } catch { /* alt */ } history.pushState({ nf: 0 }, ''); start();
 })();
