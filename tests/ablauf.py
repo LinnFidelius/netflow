@@ -22,6 +22,8 @@ def lauf(br, name, w, h, farbe, handy):
         g.fill("[data-art=unifi] [name=key]", "testschluessel"); g.click("[data-art=unifi] [data-sp]"); W(1200); ok("UniFi verbunden", "7 Geräte" in T("[data-art=unifi] .st"), T("[data-art=unifi] .st")); shot("verbindungen"); g.go_back(); W(500); ok("Danach ohne Rückfrage zurück", full() == 0)
         r = x.request.get(B + "/api/verbindung").text(); ok("Zugangsdaten werden nie ausgeliefert", CHPW not in r and "testschluessel" not in r)
     g.wait_for_function("document.querySelectorAll('#lv [data-ip]').length>2", timeout=12000); W(700); ok("Live-Rate oben", re.match(r"[\d.,]+$", T("#ld")) and T("#ld") != "0", T("#ld")); ok("Gerätename aus UniFi", "Spiele-PC" in T("#lv")); ok("Symbole passen zum Gerät", len(set(g.eval_on_selector_all("#lv .ic svg", "l=>l.map(x=>x.innerHTML)"))) >= 3); ok("Farben im Flussbild wiederholen sich nicht", (lambda f: len(set(f)) == len(f))(g.eval_on_selector_all("#sk .n[data-s=l] rect", "l=>l.map(x=>x.getAttribute('fill'))"))); ok("Ruhendes Gerät fehlt bei „gerade“", "Tablet" not in T("#lv")); ok("Flussbild", g.locator("#sk .n").count() > 5); ok("Verlauf mit 24 Balken", g.locator("main [data-b]").count() == 24, g.locator("main [data-b]").count()); shot("start"); SHOT and g.screenshot(path=f"{SHOT}/{name}-start-ganz.png", full_page=True)
+    g.wait_for_selector("#ak svg"); ok("Internetaktivität mit Datenmenge", "GB" in T("#ak .sum") or "TB" in T("#ak .sum"), T("#ak")[:90]); q = g.locator("#ak svg").bounding_box(); g.locator("#ak svg").click(position={"x": q["width"] * .6, "y": 60}); W(150); ok("Internetaktivität ablesbar", "Mbit/s (" in T("#ak .read") and "Uhr" in T("#ak .read"), T("#ak .read")); ok("Ablesen verschiebt nichts", abs(g.locator("#ak svg").bounding_box()["y"] - q["y"]) < 1)
+    g.wait_for_function("document.querySelectorAll('#lc path').length===4", timeout=20000); ok("Durchsatz als Kurve über 15 Minuten", g.locator("#lc path").count() == 4 and "15 min" in g.inner_html("#lc")); g.click("#rng [data-rg='1']"); g.wait_for_function("[...document.querySelectorAll('#ak svg text')].some(t=>/^\\d+\\.\\d+\\.$/.test(t.textContent))", timeout=15000); W(1500); ok("Internetaktivität für 7 Tage", "7 Tage" in T("main .hd"), T("main .hd")); g.click("#rng [data-rg='0']"); W(900)
     g.locator("#sk .n").first.click(); y = g.evaluate("scrollY"); z = T("#skr"); g.wait_for_timeout(6500); ok("Auffrischen springt nicht und behält die Auswahl", g.evaluate("scrollY") == y and T("#skr") == z, (y, g.evaluate("scrollY")))
     g.locator("#skr [data-go]").click(); W(900); ok("Einzelseite des Geräts", full() == 1 and "Download" in T(".full .kp") and g.locator(".full [data-b]").count() == 24); g.locator(".full [data-b]").nth(1).click(); W(150); ok("Balken ablesbar", "1 bis 2 Uhr" in T(".full .read"), T(".full .read")); ok("Letzte Verbindungen", g.locator(".full [data-c]").count() > 0); shot("geraet")
     g.locator(".full [data-rg='2']").click(); g.wait_for_function("document.querySelectorAll('.full [data-b]').length===30", timeout=15000); ok("30 Tage zeigt 30 Balken", g.locator(".full [data-b]").count() == 30, g.locator(".full [data-b]").count())
@@ -35,14 +37,14 @@ def lauf(br, name, w, h, farbe, handy):
     for t in ("start", "dev", "ziel", "conn", "more"): nav(t); ok(f"Nichts ragt heraus: {t}", breit() <= 0, breit())
     for m in ("namen", "speicher", "darst", "konto", "geraete", "icon", "neu", "hilfe"): g.click(f"main [data-mehr={m}]"); W(500); ok(f"Mehr: {m}", full() == 1); g.go_back(); W(350)
     g.go_back(); W(400); ok("Zurück führt zur Startseite", T("#ttl") == "Netflow"); g.go_back(); W(300); ok("Hinweis vor dem Beenden", "Nochmal" in toast(), toast())
-    g.reload(); W(300); ok("Neustart zeigt sofort Daten aus dem Gerät", g.locator("main .row").count() > 3); W(900)
+    g.reload(); W(300); ok("Neustart zeigt sofort Daten aus dem Gerät", g.locator("main .row").count() > 3); W(900); n = g.evaluate("(document.querySelector('#lc path')?.getAttribute('d')||'').split('L').length"); ok("Durchsatz nach Neustart sofort gefüllt", n > 5, n)
     x.set_offline(True); nav("dev"); g.click("#rng [data-rg='1']"); W(500); ok("Offline wird angezeigt", g.locator("#off:visible").count() == 1); x.set_offline(False); W(300)
     ok("Keine Fehler in der Konsole", not er, er[:3]); x.close()
 try:
     for _ in range(80):
         try: urllib.request.urlopen(B + "/api/health"); break
         except OSError: time.sleep(.1)
-    for p in ("daten", "live", "verbindungen", "verbindung", "speicher"):
+    for p in ("daten", "live", "verbindungen", "verbindung", "speicher", "aktivitaet"):
         try: urllib.request.urlopen(f"{B}/api/{p}"); c = 200
         except urllib.error.HTTPError as e: c = e.code
         ok(f"Ohne Anmeldung gesperrt: {p}", c == 401, c)

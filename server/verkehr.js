@@ -33,6 +33,14 @@ const reihe = (r, f) => gemerkt(`r${r}|${tagKey()}|${JSON.stringify(f)}`, ms(r),
   else for (let i = TAGE[r] - 1; i >= 0; i--) { const d = new Date(); d.setHours(12); d.setDate(d.getDate() - i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; out.push([k, ...(m.get(k) || [0, 0])]); }
   return out;
 });
+// Internetaktivität: Rate in gleich langen Abschnitten bis zum letzten vollen Abschnitt
+const TAKT = { 0: [600, 144], 1: [3600, 168], 2: [14400, 180] };
+const aktivitaet = r => gemerkt(`k${r}`, r ? 300000 : 60000, async () => {
+  const [s, n] = TAKT[r] || TAKT[0], bis = Math.floor(Date.now() / 1000 / s) * s, von = bis - s * n;
+  const m = new Map((await V.ch(`SELECT intDiv(toUnixTimestamp(t), ${s}) * ${s} AS b, sum(dn), sum(up) FROM ${VERK} GROUP BY b`, { von, bis })).map(x => [+x[0], [+x[1], +x[2]]])), [[a]] = await V.ch('SELECT toUnixTimestamp(min(TimeReceived)) FROM flows');
+  const rows = []; for (let t = von; t < bis; t += s) rows.push([t, ...(m.get(t) || [0, 0])]);
+  return { schritt: s, seit: +a || null, rows };
+});
 // Wohin ein Gerät zuletzt am meisten geschickt oder geladen hat (für „Was gerade läuft“)
 const zuletzt = () => gemerkt('z', 20000, async () => { const n = Math.floor(Date.now() / 1000), m = {}; for (const [ip, a, nm] of await V.ch(`SELECT ${IP} AS ip, asn, any(${NAME}), sum(dn + up) AS s FROM ${VERK} WHERE asn > 0 GROUP BY g, asn ORDER BY s DESC LIMIT 1 BY g`, { von: n - 900, bis: n + 60 })) m[ip] = { as: a, n: kurz(nm) || 'AS' + a }; return m; });
 // ---------- Einzelverbindungen ----------
@@ -60,4 +68,4 @@ async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }
   return { mehr, vor: mehr ? rows.at(-1)[0] : null, rows: rows.map(([t, g, z, gp, zp, a, nm, l, pr, d, u]) => ({ t: +t, ip: g, z, p: gp && gp < zp && gp < 10000 ? gp : zp, rein: !!(gp && gp < zp && gp < 10000), as: a, n: a ? kurz(nm) || 'AS' + a : z, l, pr: ({ 6: 'TCP', 17: 'UDP', 1: 'ICMP' })[pr] || 'Protokoll ' + pr, dn: +d, up: +u })) };
 }
 const speicherInfo = () => gemerkt('sp', 300000, async () => { const [[b]] = await V.ch("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()"), [[n, a]] = await V.ch('SELECT count(), toUnixTimestamp(min(TimeReceived)) FROM flows'); return { bytes: +b, n: +n, seit: +a }; });
-module.exports = { wuerfel, reihe, zuletzt, verbindungen, speicherInfo, kurz };
+module.exports = { wuerfel, reihe, aktivitaet, zuletzt, verbindungen, speicherInfo, kurz };
