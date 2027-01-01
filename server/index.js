@@ -78,10 +78,12 @@ async function api(req, res, p, q) {
     if (b.daten) try { bild = B.eigenes(b.daten); } catch (e) { return send(res, 400, { error: e.message }); }
     D.db.prepare('INSERT INTO geraete(ip,eigen,typ_eigen,bild) VALUES(?,?,?,?) ON CONFLICT(ip) DO UPDATE SET eigen=excluded.eigen, typ_eigen=excluded.typ_eigen, bild=excluded.bild').run(mm[1], n, t, bild); B.aufraeumen(); return send(res, 200, { ok: true, geraete: U.geraete() });
   }
+  if ((mm = /^\/api\/ziel\/([\d.]+)$/.exec(p)) && m === 'PUT' && ipOk(mm[1])) { const ZL = require('./ziele'); ZL.benennen(mm[1], (await body(req)).name); return send(res, 200, { ok: true, ziele: ZL.eigene() }); }
   const Z = { r: Math.max(0, Math.min(4, Math.trunc(+q.get('r')) || 0)) }; if (Z.r === 4) { Z.von = Math.trunc(+q.get('von')); Z.bis = Math.trunc(+q.get('bis')); if (!(Z.von > 0 && Z.bis > Z.von && Z.bis < 4e9 && Z.von < Date.now() / 1000)) return send(res, 400, { error: 'Der Zeitraum ist ungültig.' }); }
-  const f = { ip: ipOk(q.get('ip')), as: q.get('as') ? +q.get('as') || 0 : undefined, land: /^[A-Z]{2}$/.test(q.get('land') || '') ? q.get('land') : undefined };
+  const f = { ip: ipOk(q.get('ip')), as: q.get('as') ? +q.get('as') || 0 : undefined, land: /^[A-Z]{2}$/.test(q.get('land') || '') ? q.get('land') : undefined, z: ipOk(q.get('z')) };
   try {
-    if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G }); }
+    if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G, ziele: require('./ziele').eigene() }); }
+    if (p === '/api/groesste') return send(res, 200, await K.groesste(Z, f, q.get('s'), q.get('nach') ? 1800 : 0));
     if (p === '/api/reihe') return send(res, 200, await (q.get('k') ? K.kurve(Z, f) : K.reihe(Z, f)));
     if (p === '/api/aktivitaet') return send(res, 200, await K.aktivitaet(Z));
     if (p === '/api/kurve') return send(res, 200, U.kurve());
