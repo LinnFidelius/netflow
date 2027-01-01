@@ -7,6 +7,9 @@ services:
     mem_limit: 256m
     ports:
       - "8087:8087"
+      # Protokolle vom NAS (Syslog)
+      - "5514:5514/tcp"
+      - "5514:5514/udp"
     environment:
       - TZ=Europe/Berlin
       - PORT=8087

@@ -11,7 +11,7 @@ const zk = Z => (Z.r === 4 ? `4:${Z.von}:${Z.bis}` : Z.r), jetztS = () => Math.f
 function zeitraum(Z) { const r = Z.r; if (r === 3 || r === 0) return { von: jetztS() - (r ? 3600 : 86400), bis: jetztS() + 60 }; if (r === 4) return { von: Z.von, bis: Z.bis }; const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
 const ALIAS = { 'Amazon.com': 'Amazon', 'Facebook': 'Meta', 'Akamai Technologies': 'Akamai', 'Netflix Streaming Services': 'Netflix', 'Valve': 'Steam (Valve)', 'Datacamp': 'Datacamp (CDN77)' };
 // Firmenzusätze weglassen, damit der bekannte Name übrig bleibt
-const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|PBC|Inc|Ltd|Limited|GmbH( & Co\.? KG)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
+const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|PBC|Inc|Ltd|Limited|GmbH( & Co\.? ?(KG|OHG)?)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
 const speicher = new Map(); V.beiAenderung(() => speicher.clear());
 // Ergebnis merken: sofort das letzte zeigen und im Hintergrund erneuern
 function gemerkt(k, ms, f) {
@@ -106,4 +106,4 @@ async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }
   return { mehr, vor: mehr ? rows.at(-1)[0] : null, rows: rows.map(([t, g, z, gp, zp, a, nm, l, pr, d, u]) => { const [po, rein] = ZL.port(gp, zp); return { t: +t, ip: g, z, p: po, rein, ...ZL.dienst(po, pr), as: a, n: a ? kurz(nm) || 'AS' + a : z, l, pr: ART[pr] || 'Protokoll ' + pr, dn: +d, up: +u }; }) };
 }
 const speicherInfo = () => gemerkt('sp', 300000, async () => { const [[b]] = await V.ch("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()"), [[n, a]] = await V.ch('SELECT count(), toUnixTimestamp(min(TimeReceived)) FROM flows'); return { bytes: +b, n: +n, seit: +a }; });
-module.exports = { wuerfel, reihe, kurve, aktivitaet, zuletzt, verbindungen, groesste, speicherInfo, kurz };
+module.exports = { wuerfel, reihe, kurve, aktivitaet, zuletzt, verbindungen, groesste, zeitraum, speicherInfo, kurz };

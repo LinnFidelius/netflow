@@ -5,5 +5,5 @@ WORKDIR /app
 COPY VERSION ./
 COPY server ./server
 COPY public ./public
-EXPOSE 8087
+EXPOSE 8087 5514
 CMD ["node", "--no-warnings", "server/index.js"]
