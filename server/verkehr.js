@@ -6,9 +6,9 @@ const VERK = `(SELECT TimeReceived t, ${eigen('DstAddr')} AS rein, if(rein, DstA
   FROM flows WHERE TimeReceived >= toDateTime({von:UInt32}) AND TimeReceived < toDateTime({bis:UInt32}) AND ${eigen('DstAddr')} != ${eigen('SrcAddr')})`;
 const IP = "replaceOne(IPv6NumToString(g), '::ffff:', '')", ZIP = "replaceOne(IPv6NumToString(z), '::ffff:', '')", LAND = "replaceAll(toString(land), '\\0', '')", NAME = "dictGetOrDefault('asns', 'name', toUInt64(asn), '')";
 const TAGE = { 0: 1, 1: 7, 2: 30 };
-// Zeitraum: 0 heute, 1 sieben Tage, 2 dreißig Tage, 3 letzte Stunde, 4 frei gewählt (von, bis in Sekunden)
+// Zeitraum: 0 letzte 24 Stunden, 1 sieben Tage, 2 dreißig Tage, 3 letzte Stunde, 4 frei gewählt (von, bis in Sekunden)
 const zk = Z => (Z.r === 4 ? `4:${Z.von}:${Z.bis}` : Z.r), jetztS = () => Math.floor(Date.now() / 1000);
-function zeitraum(Z) { const r = Z.r; if (r === 3) return { von: jetztS() - 3600, bis: jetztS() + 60 }; if (r === 4) return { von: Z.von, bis: Z.bis }; const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
+function zeitraum(Z) { const r = Z.r; if (r === 3 || r === 0) return { von: jetztS() - (r ? 3600 : 86400), bis: jetztS() + 60 }; if (r === 4) return { von: Z.von, bis: Z.bis }; const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (TAGE[r] || 1) + 1); return { von: Math.floor(d / 1000), bis: Math.floor(Date.now() / 1000) + 60 }; }
 const ALIAS = { 'Amazon.com': 'Amazon', 'Facebook': 'Meta', 'Akamai Technologies': 'Akamai', 'Netflix Streaming Services': 'Netflix', 'Valve': 'Steam (Valve)', 'Datacamp': 'Datacamp (CDN77)' };
 // Firmenzusätze weglassen, damit der bekannte Name übrig bleibt
 const kurz = n => { let s = String(n || '').replace(/^[A-Z0-9-]{2,} - /, '').replace(/[,.]? ?\b(LLC|PBC|Inc|Ltd|Limited|GmbH( & Co\.? KG)?|AG|SE|S\.?A\.?S?|B\.?V\.?|N\.?V\.?|Corporation|Corp|Co|Company|AB|Oy|A\/S|S\.?r\.?l|Pty|PLC|International|Communications?)\b\.?/gi, '').replace(/[\s,.-]+$/, '').trim(); return ALIAS[s] || s || String(n || ''); };
@@ -43,10 +43,21 @@ async function reiheFrei(Z, f) {
 }
 const reihe = (Z, f) => gemerkt(`r${zk(Z)}|${tagKey()}|${JSON.stringify(f)}`, ms(Z), async () => {
   const r = Z.r; if (r > 2) return reiheFrei(Z, f);
-  const { w, p } = filter(f), rows = await V.ch(`SELECT ${r ? "toString(toDate(t, 'Europe/Berlin'))" : "toHour(t, 'Europe/Berlin')"} AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { ...zeitraum(Z), ...p }), m = new Map(rows.map(x => [String(x[0]), [+x[1], +x[2]]])), out = [];
-  if (!r) for (let h = 0; h < 24; h++) out.push([h, ...(m.get(String(h)) || [0, 0])]);
-  else for (let i = TAGE[r] - 1; i >= 0; i--) { const d = new Date(); d.setHours(12); d.setDate(d.getDate() - i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; out.push([k, ...(m.get(k) || [0, 0])]); }
-  return { s: r ? 't' : 'h', rows: out };
+  const { w, p } = filter(f); if (!r) { // 24 ganze Stunden, die laufende zuletzt
+    const h = Math.floor(jetztS() / 3600) * 3600 - 23 * 3600, m = new Map((await V.ch(`SELECT intDiv(toUnixTimestamp(t), 3600) * 3600 AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { von: h, bis: jetztS() + 60, ...p })).map(x => [+x[0], [+x[1], +x[2]]]));
+    return { s: 3600, rows: Array.from({ length: 24 }, (_, i) => [h + i * 3600, ...(m.get(h + i * 3600) || [0, 0])]) };
+  }
+  const rows = await V.ch(`SELECT toString(toDate(t, 'Europe/Berlin')) AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { ...zeitraum(Z), ...p }), m = new Map(rows.map(x => [String(x[0]), [+x[1], +x[2]]])), out = [];
+  for (let i = TAGE[r] - 1; i >= 0; i--) { const d = new Date(); d.setHours(12); d.setDate(d.getDate() - i); const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; out.push([k, ...(m.get(k) || [0, 0])]); }
+  return { s: 't', rows: out };
+});
+// Kurve für Gerät, Anbieter oder Land. Lange Verbindungen kommen nur etwa alle 30 Minuten gesammelt an, kürzere Abschnitte ergäben deshalb
+// falsche Spitzen; nur bei bis zu zwei Stunden sind es 10 Minuten, sonst bliebe keine Kurve übrig. Abschnitte enden am letzten vollen Zehner.
+const kurve = (Z, f) => gemerkt(`g${zk(Z)}|${tagKey()}|${JSON.stringify(f)}`, ms(Z), async () => {
+  const z = zeitraum(Z), voll = Math.floor(jetztS() / 600) * 600, offen = z.bis > voll, LG = z.bis - z.von, s = Z.r === 1 ? 3600 : Z.r === 2 ? 14400 : LG <= 7260 ? 600 : [1800, 3600, 7200, 14400, 43200, 86400].find(x => LG / x <= 200) || Math.ceil(LG / 86400 / 200) * 86400;
+  const bis = offen ? Math.max(voll, z.von + 1) : z.bis, n = Math.max(1, Z.r === 0 || Z.r === 3 ? Math.round((LG - 60) / s) : Math.ceil((bis - z.von) / s)), von = offen ? bis - n * s : z.von, { w, p } = filter(f);
+  const m = new Map((await V.ch(`SELECT intDiv(toUnixTimestamp(t) - {von:UInt32}, ${s}) AS b, sum(dn), sum(up) FROM ${VERK}${w} GROUP BY b`, { von, bis, ...p })).map(x => [+x[0], [+x[1], +x[2]]]));
+  return { schritt: s, rows: Array.from({ length: n }, (_, i) => [von + i * s, ...(m.get(i) || [0, 0]), Math.min(s, bis - von - i * s)]) };
 });
 // Internetaktivität: Rate in gleich langen Abschnitten bis zum letzten vollen Abschnitt
 const TAKT = { 0: [600, 144], 1: [3600, 168], 2: [14400, 180], 3: [300, 12] };
@@ -87,4 +98,4 @@ async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }
   return { mehr, vor: mehr ? rows.at(-1)[0] : null, rows: rows.map(([t, g, z, gp, zp, a, nm, l, pr, d, u]) => ({ t: +t, ip: g, z, p: gp && gp < zp && gp < 10000 ? gp : zp, rein: !!(gp && gp < zp && gp < 10000), as: a, n: a ? kurz(nm) || 'AS' + a : z, l, pr: ({ 6: 'TCP', 17: 'UDP', 1: 'ICMP' })[pr] || 'Protokoll ' + pr, dn: +d, up: +u })) };
 }
 const speicherInfo = () => gemerkt('sp', 300000, async () => { const [[b]] = await V.ch("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()"), [[n, a]] = await V.ch('SELECT count(), toUnixTimestamp(min(TimeReceived)) FROM flows'); return { bytes: +b, n: +n, seit: +a }; });
-module.exports = { wuerfel, reihe, aktivitaet, zuletzt, verbindungen, speicherInfo, kurz };
+module.exports = { wuerfel, reihe, kurve, aktivitaet, zuletzt, verbindungen, speicherInfo, kurz };

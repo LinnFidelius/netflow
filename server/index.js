@@ -82,7 +82,7 @@ async function api(req, res, p, q) {
   const f = { ip: ipOk(q.get('ip')), as: q.get('as') ? +q.get('as') || 0 : undefined, land: /^[A-Z]{2}$/.test(q.get('land') || '') ? q.get('land') : undefined };
   try {
     if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G }); }
-    if (p === '/api/reihe') return send(res, 200, await K.reihe(Z, f));
+    if (p === '/api/reihe') return send(res, 200, await (q.get('k') ? K.kurve(Z, f) : K.reihe(Z, f)));
     if (p === '/api/aktivitaet') return send(res, 200, await K.aktivitaet(Z));
     if (p === '/api/kurve') return send(res, 200, U.kurve());
     if (p === '/api/live') { const l = await U.live(+q.get('ab') || 0); let z = {}; try { z = await K.zuletzt(); } catch {} return send(res, 200, { ...l, ziel: z }); }
