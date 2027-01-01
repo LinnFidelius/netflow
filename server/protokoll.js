@@ -96,9 +96,11 @@ function liste({ ip, z, art, q, von = 0, bis = 4e9, max = 60 }) {
   return D.db.prepare(`SELECT t, ip, host, art, akt, wer, von, was, bytes, link FROM meldung WHERE ${w.join(' AND ')} ORDER BY t DESC, id DESC LIMIT ?`).all(...p, max);
 }
 // Alles, was das Protokoll über eine Gegenstelle weiß; ohne Treffer: seit wann überhaupt erfasst wird und wer sich aus demselben Adressbereich angemeldet hat
-function adresse(ip, z) {
+function adresse(ip, z, t0, t1) {
   const rows = liste({ ip, z, max: 50 }), seit = a => D.db.prepare('SELECT min(t) m FROM meldung WHERE art=? AND ip=?').get(a, ip).m, b = z.split('.').slice(0, 2).join('.') + '.%';
   const nah = D.db.prepare("SELECT wer, von, max(t) t FROM meldung WHERE art='anmeldung' AND akt='ok' AND ip=? AND von LIKE ? AND von<>? AND wer IS NOT NULL GROUP BY wer ORDER BY t DESC LIMIT 5").all(ip, b, z);
-  return { rows, nah, anm: seit('anmeldung'), dat: seit('datei') };
+  // Freigabelinks und Proxys stehen mitunter unter einer anderen Adresse im Protokoll
+  const zeitgleich = t0 > 0 && t1 >= t0 ? D.db.prepare("SELECT t, akt, wer, von, was, bytes, link FROM meldung WHERE art='datei' AND akt IN ('download','upload') AND ip=? AND von IS NOT ? AND t BETWEEN ? AND ? ORDER BY bytes DESC LIMIT 5").all(ip, z, t0 - 2400, t1 + 1800) : [];
+  return { rows, nah, zeitgleich, anm: seit('anmeldung'), dat: seit('datei') };
 }
 module.exports = { einlesen, adresse, dazu, liste, stand: () => ({ port: PORT, fehler: S.fehler, unlesbar: S.weg, roh: S.roh, ...D.get('protokoll', {}) }) };

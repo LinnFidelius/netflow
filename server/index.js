@@ -86,7 +86,7 @@ async function api(req, res, p, q) {
   try {
     if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G, ziele: require('./ziele').eigene() }); }
     if (p === '/api/groesste') return send(res, 200, (await K.groesste(Z, f, q.get('s'), q.get('nach') ? 1800 : 0)).map(PR.dazu));
-    if (p === '/api/adresse' && f.ip && f.z) return send(res, 200, PR.adresse(f.ip, f.z));
+    if (p === '/api/adresse' && f.ip && f.z) return send(res, 200, PR.adresse(f.ip, f.z, Math.trunc(+q.get('t0')) || 0, Math.trunc(+q.get('t')) || 0));
     if (p === '/api/meldungen') { const z = q.has('r') ? K.zeitraum(Z) : {}; return send(res, 200, { stand: PR.stand(), rows: PR.liste({ ip: f.ip, art: q.get('art'), q: q.get('q'), ...z, max: Math.min(200, +q.get('max') || 60) }) }); }
     if (p === '/api/reihe') return send(res, 200, await (q.get('k') ? K.kurve(Z, f) : K.reihe(Z, f)));
     if (p === '/api/aktivitaet') return send(res, 200, await K.aktivitaet(Z));
