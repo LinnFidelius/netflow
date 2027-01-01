@@ -29,11 +29,13 @@ function deuten(x) {
     const von = IP4.exec(m[8])?.[1] || null; if (m[1] === 'WinFileService' && intern(von)) return null; // Dateizugriffe im Heimnetz wären zu viele
     return freigabe({ art: 'datei', akt: aktion(m[2]), was: m[3], wer: m[7] || null, von, bytes: groesse(m[5] + ' ' + m[6]) });
   }
-  if ((m = /^Connection(?:\[\d+\])?:\s*([\s\S]*)$/.exec(x))) { const b = [...m[1].matchAll(/\[([^\]]*)\]/g)].map(q => q[1]), i = b.findIndex(q => IP4.test(q)); if (i < 0) return null; const von = IP4.exec(b[i])[1], s = b.slice(i + 1).find(q => !/^(password|passwort|otp|passkey)/i.test(q)); return { art: 'anmeldung', akt: /fail|fehlgeschl|nicht|denied|block/i.test(m[1]) ? 'abgelehnt' : 'ok', wer: i ? b[0] || null : null, von, was: s || null }; }
+  if ((m = /^Connection(?:\[\d+\])?:\s*([\s\S]*)$/.exec(x))) { const b = [...m[1].matchAll(/\[([^\]]*)\]/g)].map(q => q[1]), i = b.findIndex(q => IP4.test(q)); if (i < 0) return null; const von = IP4.exec(b[i])[1], s = b.slice(i + 1).find(q => !/^(password|passwort|otp|passkey)/i.test(q)); if (intern(von) && /cifs|smb|nfs|afp|accessed shared folder/i.test(m[1])) return null; /* Laufwerke im Heimnetz melden sich im Minutentakt */ return { art: 'anmeldung', akt: /fail|fehlgeschl|nicht|denied|block/i.test(m[1]) ? 'abgelehnt' : 'ok', wer: i ? b[0] || null : null, von, was: s || null }; }
   return null;
 }
 const neuS = D.db.prepare('INSERT INTO meldung(t,ip,host,art,akt,wer,von,was,bytes,link) SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM meldung WHERE t=? AND art=? AND akt IS ? AND von IS ? AND was IS ?)');
 const neu = (t, ip, host, e) => neuS.run(t, ip, host, e.art, e.akt, e.wer || null, e.von || null, e.was || null, e.bytes || null, e.link || null, t, e.art, e.akt, e.von || null, e.was || null).changes;
+// Von Version 0.7/0.8 noch gespeicherte Laufwerks-Anmeldungen aus dem Heimnetz entfernen
+for (const a of ['10.', '192.168.', '127.', ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.`)]) D.db.prepare("DELETE FROM meldung WHERE art='anmeldung' AND von LIKE ? AND (was LIKE 'CIFS%' OR was LIKE 'SMB%' OR was LIKE 'NFS%' OR was LIKE 'AFP%')").run(a + '%');
 // ---------- Export aus dem Protokoll-Center oder Hyper Backup (CSV) einlesen, für die Zeit vor dem Protokollversand ----------
 function csv(x) {
   const k = x.slice(0, x.search(/[\r\n]|$/)), tz = [',', ';', '\t'].sort((a, b) => k.split(b).length - k.split(a).length)[0], R = []; let r = [], f = '', q = false;
@@ -87,5 +89,16 @@ function dazu(c) {
   if (!c.rein || c.gegen) { if (c.up > 2e7 && c.up > c.dn) { const s = laeufe(c.ip, v, c.t).filter(x => !x.lokal); if (s.length) o.sicherung = s.slice(0, 2).map(x => ({ was: x.was, a: x.a, e: x.e })); } }
   return Object.keys(o).length ? { ...c, x: o } : c;
 }
-const liste = ({ ip, von = 0, bis = 4e9, max = 60 }) => D.db.prepare(`SELECT t, ip, host, art, akt, wer, von, was, bytes, link FROM meldung WHERE t BETWEEN ? AND ?${ip ? ' AND ip=?' : ''} ORDER BY t DESC, id DESC LIMIT ?`).all(...[von, bis, ...(ip ? [ip] : []), max]);
-module.exports = { einlesen, dazu, liste, stand: () => ({ port: PORT, fehler: S.fehler, unlesbar: S.weg, roh: S.roh, ...D.get('protokoll', {}) }) };
+const ARTEN = { aussen: `von IS NOT NULL AND ${['10.%', '192.168.%', '127.%', ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.%`)].map(a => `von NOT LIKE '${a}'`).join(' AND ')}`, datei: "art='datei'", anmeldung: "art='anmeldung'", sicherung: "art='sicherung'" };
+function liste({ ip, z, art, q, von = 0, bis = 4e9, max = 60 }) {
+  const w = ['t BETWEEN ? AND ?'], p = [von, bis]; if (ip) { w.push('ip=?'); p.push(ip); } if (z) { w.push('von=?'); p.push(z); } if (ARTEN[art]) w.push(ARTEN[art]);
+  for (const x of String(q || '').slice(0, 100).split(/\s+/).filter(Boolean)) { w.push("(coalesce(wer,'') || ' ' || coalesce(was,'') || ' ' || coalesce(von,'')) LIKE ? ESCAPE '\\'"); p.push('%' + x.replace(/[%_\\]/g, '\\$&') + '%'); }
+  return D.db.prepare(`SELECT t, ip, host, art, akt, wer, von, was, bytes, link FROM meldung WHERE ${w.join(' AND ')} ORDER BY t DESC, id DESC LIMIT ?`).all(...p, max);
+}
+// Alles, was das Protokoll über eine Gegenstelle weiß; ohne Treffer: seit wann überhaupt erfasst wird und wer sich aus demselben Adressbereich angemeldet hat
+function adresse(ip, z) {
+  const rows = liste({ ip, z, max: 50 }), seit = a => D.db.prepare('SELECT min(t) m FROM meldung WHERE art=? AND ip=?').get(a, ip).m, b = z.split('.').slice(0, 2).join('.') + '.%';
+  const nah = D.db.prepare("SELECT wer, von, max(t) t FROM meldung WHERE art='anmeldung' AND akt='ok' AND ip=? AND von LIKE ? AND von<>? AND wer IS NOT NULL GROUP BY wer ORDER BY t DESC LIMIT 5").all(ip, b, z);
+  return { rows, nah, anm: seit('anmeldung'), dat: seit('datei') };
+}
+module.exports = { einlesen, adresse, dazu, liste, stand: () => ({ port: PORT, fehler: S.fehler, unlesbar: S.weg, roh: S.roh, ...D.get('protokoll', {}) }) };
