@@ -84,6 +84,7 @@ async function api(req, res, p, q) {
     if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G }); }
     if (p === '/api/reihe') return send(res, 200, await K.reihe(Z, f));
     if (p === '/api/aktivitaet') return send(res, 200, await K.aktivitaet(Z));
+    if (p === '/api/kurve') return send(res, 200, U.kurve());
     if (p === '/api/live') { const l = await U.live(+q.get('ab') || 0); let z = {}; try { z = await K.zuletzt(); } catch {} return send(res, 200, { ...l, ziel: z }); }
     if (p === '/api/verbindungen') { const l = k => (q.get(k) || '').split('|').filter(Boolean).slice(0, 20); return send(res, 200, await K.verbindungen({ q: q.get('q') || '', ...f, netze: l('netze'), ohne: l('ohne'), vor: +q.get('vor') || undefined, max: Math.min(200, +q.get('max') || 60) })); }
     if (p === '/api/speicher') return send(res, 200, await K.speicherInfo());

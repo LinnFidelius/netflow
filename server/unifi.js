@@ -1,7 +1,7 @@
 // Gerätenamen, Netze und Live-Raten aus UniFi
 const D = require('./db'), V = require('./verbindung'), L = require('./leitung'), B = require('./bilder'), LG = require('./logos');
 const S = { live: null, err: null, verlauf: [], at: 0, namen: 0, gefragt: 0, lauf: null };
-V.beiAenderung(() => { S.at = 0; S.namen = 0; S.err = null; S.live = null; S.verlauf = []; });
+V.beiAenderung(() => { S.at = 0; S.namen = 0; S.err = null; S.live = null; S.verlauf = []; D.db.exec('DELETE FROM livekurve'); });
 // Symbol aus Name und Hersteller raten; von Hand änderbar
 function typ(c) {
   const t = [c.name, c.hostname, c.oui, c.model].join(' ').toLowerCase();
@@ -28,7 +28,11 @@ function merke(ip, mac, name, t, netz, foto, oui) {
 // Durchsatz der Internetleitung: läuft immer mit, damit die Kurve beim Öffnen schon gefüllt ist
 const SPANNE = 3600000;
 const wan = dev => { const gw = dev.find(d => /^(ugw|udm|uxg|ucg)/.test(d.type || '')) || dev.find(d => d.wan1); return gw ? [gw.uplink, gw.wan1].find(x => x && x['rx_bytes-r'] != null) || null : null; };
-function punkt(w) { if (!w) return; L.messung(w); const t = Date.now(), v = S.verlauf; if (v.length && t - v.at(-1)[2] < 1500) return; v.push([bit(w['rx_bytes-r']), bit(w['tx_bytes-r']), t]); while (v.length && t - v[0][2] > SPANNE) v.shift(); }
+// Messpunkte der letzten Stunde auch in der Datenbank, damit die Kurve einen Neustart übersteht
+D.db.exec('CREATE TABLE IF NOT EXISTS livekurve (t INTEGER PRIMARY KEY, dn REAL NOT NULL, up REAL NOT NULL)');
+S.verlauf = D.db.prepare('SELECT dn, up, t FROM livekurve WHERE t>? AND t<=? ORDER BY t').all(Date.now() - SPANNE, Date.now()).map(x => [x.dn, x.up, x.t]);
+const merkeP = D.db.prepare('INSERT OR REPLACE INTO livekurve(t,dn,up) VALUES(?,?,?)'), altP = D.db.prepare('DELETE FROM livekurve WHERE t<?'); let altAt = 0;
+function punkt(w) { if (!w) return; L.messung(w); const t = Date.now(), v = S.verlauf; if (v.length && t - v.at(-1)[2] < 1500) return; v.push([bit(w['rx_bytes-r']), bit(w['tx_bytes-r']), t]); merkeP.run(t, v.at(-1)[0], v.at(-1)[1]); if (t - altAt > 60000) { altAt = t; altP.run(t - SPANNE); } while (v.length && t - v[0][2] > SPANNE) v.shift(); }
 let misst = false;
 async function messen() { if (misst || !V.conf().unifi.key || Date.now() - (S.verlauf.at(-1)?.[2] || 0) < 14000) return; misst = true; try { punkt(wan(await V.unifi('stat/device'))); } catch { /* nächster Versuch folgt */ } finally { misst = false; } }
 setInterval(messen, 15000).unref();
@@ -55,7 +59,9 @@ async function abruf() {
 }
 const auffrischen = max => (Date.now() - S.at < max ? null : (S.lauf ||= abruf()));
 // Zuschauer: alle 5 s frisch; ohne Zuschauer nur alle 5 min die Namen
-async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; else if (!p && gwMac && Date.now() - (S.verlauf.at(-1)?.[2] || 0) > 1600) await schnell(); return { live: S.live, err: S.err, verlauf: [...(ab ? [] : L.vorher(S.verlauf[0]?.[2] || Date.now())), ...(ab ? S.verlauf.filter(x => x[2] > ab) : duenn(S.verlauf))] }; }
+// Ganze Kurve ohne Wartezeit: eigene Punkte, Lücken über 2,5 Minuten aus den 5-Minuten-Werten der Leitung
+function kurve() { const v = duenn(S.verlauf), fehl = L.vorher(Infinity).filter(x => !v.some(y => Math.abs(y[2] - x[2]) < 150000)); return fehl.length ? [...v, ...fehl].sort((a, b) => a[2] - b[2]) : v; }
+async function live(ab = 0) { S.gefragt = Date.now(); const p = auffrischen(4500); if (p && !S.live) await p; else if (!p && gwMac && Date.now() - (S.verlauf.at(-1)?.[2] || 0) > 1600) await schnell(); return { live: S.live, err: S.err, verlauf: ab ? S.verlauf.filter(x => x[2] > ab) : kurve() }; }
 setInterval(() => { if (V.conf().unifi.key) auffrischen(300000); }, 30000).unref();
 const zahl = ip => ip.split('.').reduce((a, b) => a * 256 + +b, 0);
 function netzVon(ip) { const n = zahl(ip); let best = null, bb = -1; for (const z of D.db.prepare('SELECT * FROM netze').all()) { const [a, b] = z.subnetz.split('/'), k = 2 ** (32 - b); if (Math.floor(n / k) === Math.floor(zahl(a) / k) && +b > bb) { best = z.name; bb = +b; } } return best; }
@@ -68,4 +74,4 @@ function geraete() {
   }
   return m;
 }
-module.exports = { live, geraete, netzVon, auffrischen, typen: ['pc', 'ph', 'tv', 'nas', 'hub', 'cam', 'iot'] };
+module.exports = { kurve, live, geraete, netzVon, auffrischen, typen: ['pc', 'ph', 'tv', 'nas', 'hub', 'cam', 'iot'] };
