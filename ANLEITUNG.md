@@ -12,9 +12,9 @@ Zeigt, welche Geräte im Heimnetz wann mit wem im Internet sprechen und wie viel
 ## Einrichten
 1. NAS: `nas/akvorado-zugang.sh` ausführen. Es sichert die Datenbank mit Passwörtern und gibt das Passwort für die App aus.
 2. App: `docker compose up -d --build`, danach Passwort setzen (siehe unten).
-3. In der App unter Mehr › Verbindungen das Datenbank-Passwort und den UniFi-API-Schlüssel eintragen.
+3. In der App unter Mehr › Einstellungen › Verwaltung › Verbindungen das Datenbank-Passwort und den UniFi-API-Schlüssel eintragen.
 4. Protokolle vom NAS (optional, damit Sicherungen, Anmeldungen und Dateien erkannt werden): DSM › Protokoll-Center › Protokoll senden, Server = Adresse dieses Servers, Port 5514, TCP, Format BSD (RFC 3164), ohne SSL. Unter Protokollfilter Verbindung, File Station Protokoll und Hyper Backup mit allen Prioritäten ab „Info“ wählen. In File Station unter Einstellungen das Protokoll einschalten.
-5. Domains (optional): unter Mehr › Verbindungen ein oder zwei AdGuard Home mit Name und Passwort eintragen. Dort muss das Anfragenprotokoll eingeschaltet und „Client-IP-Adressen anonymisieren“ ausgeschaltet sein.
+5. Domains (optional): unter Mehr › Einstellungen › Verwaltung › Verbindungen ein oder zwei AdGuard Home mit Name und Passwort eintragen. Dort muss das Anfragenprotokoll eingeschaltet und „Client-IP-Adressen anonymisieren“ ausgeschaltet sein.
 
 ## Hilfe bei Problemen
 1. Passwort vergessen: `docker exec -it netflow node server/konto.js passwort Linn`
