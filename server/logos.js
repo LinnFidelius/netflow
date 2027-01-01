@@ -23,4 +23,4 @@ async function suche(q) {
   if (!w.length) return [...new Set([...NAME, ...HERST].map(x => x[1]))].filter(x => l.includes(x)).slice(0, 48);
   const tr = l.filter(x => w.every(y => x.includes(y))).sort((a, b) => (b === s) - (a === s) || b.startsWith(s) - a.startsWith(s) || a.length - b.length || a.localeCompare(b)); return [...new Set([...(erst && l.includes(erst) ? [erst] : []), ...tr])].slice(0, 48);
 }
-module.exports = { nachName, nachHersteller, suche, url: id => `${QUELLE}png/${id.slice(2)}.png` };
+module.exports = { namen, nachName, nachHersteller, suche, url: id => `${QUELLE}png/${id.slice(2)}.png` };

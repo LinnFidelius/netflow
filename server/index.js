@@ -74,6 +74,12 @@ async function api(req, res, p, q) {
   if ((mm = /^\/api\/verbindung\/(ch|unifi|dns)$/.exec(p)) && m === 'PUT') { try { V.speichern(mm[1], await body(req)); return send(res, 200, { ok: true, text: await V.test(mm[1]) }); } catch (e) { return send(res, 200, { ok: false, text: e.message }); } }
   if (p === '/api/logos' && m === 'GET') { try { return send(res, 200, await require('./logos').suche(q.get('q'))); } catch (e) { return send(res, 424, { error: e.message }); } }
   if ((mm = /^\/api\/bild\/(u\d{1,9}|e[0-9a-f]{16}|l-[a-z0-9._-]{1,80})$/.exec(p)) && m === 'GET') { const b = await B.hole(mm[1]); if (!b) return send(res, 404, { error: 'Kein Bild vorhanden.' }); res.writeHead(200, { 'Content-Type': b.typ, 'Content-Length': b.daten.length, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }); return res.end(Buffer.from(b.daten)); }
+  // Bilder zu Anbietern, Domains und Ländern; nicht ewig merken, damit spätere bessere Bilder ankommen
+  if ((mm = /^\/api\/marke\/([adf])$/.exec(p)) && m === 'GET') {
+    const n = (q.get('n') || '').slice(0, 120), t = mm[1]; if (t === 'f' ? !/^[a-z]{2}$/.test(n) : t === 'd' ? !/^[a-z0-9_-]+(\.[a-z0-9_-]+)+$/.test(n) : !n) return send(res, 400, { error: 'Ungültige Anfrage.' });
+    const b = await B.zu(t, n, (q.get('a') || '').slice(0, 120)), c = b ? 'private, max-age=604800' : 'private, max-age=3600'; if (!b) { res.writeHead(404, { 'Cache-Control': c }); return res.end(); }
+    res.writeHead(200, { 'Content-Type': b.typ, 'Content-Length': b.daten.length, 'Cache-Control': c, 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox" }); return res.end(Buffer.from(b.daten));
+  }
   if ((mm = /^\/api\/geraet\/([\d.]+)$/.exec(p)) && m === 'PUT' && ipOk(mm[1])) {
     const b = await body(req), n = String(b.name || '').trim().slice(0, 60) || null, t = U.typen.includes(b.typ) ? b.typ : null; let bild = ['foto', 'sym'].includes(b.bild) || /^(e[0-9a-f]{16}|l-[a-z0-9._-]{1,80})$/.test(b.bild || '') ? b.bild : null;
     if (b.daten) try { bild = B.eigenes(b.daten); } catch (e) { return send(res, 400, { error: e.message }); }

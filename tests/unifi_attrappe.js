@@ -3,8 +3,11 @@ const AGT = Date.now();
 require('http').createServer((q, r) => {
   const j = d => { r.writeHead(200, { 'Content-Type': 'application/json' }); r.end(JSON.stringify({ meta: { rc: 'ok' }, data: d })); };
   const bi = /^\/bild\/(\d+)_257x257\.png$/.exec(q.url); if (bi) { if (bi[1] !== '4711') { r.writeHead(404); return r.end(); } r.writeHead(200, { 'Content-Type': 'image/png' }); return r.end(require('fs').readFileSync(__dirname + '/../public/icons/icon-192.png')); }
-  if (q.url === '/logos/tree.json') return r.end(JSON.stringify({ png: ['nginx-proxy-manager.png', 'nginx.png', 'synology.png', 'synology-dsm.png', 'home-assistant.png', 'jellyfin.png'] }));
+  if (q.url === '/logos/tree.json') return r.end(JSON.stringify({ png: ['nginx-proxy-manager.png', 'nginx.png', 'synology.png', 'synology-dsm.png', 'home-assistant.png', 'jellyfin.png', 'google.png', 'netflix.png', 'amazon.png', 'steam.png'] }));
   if (q.url.startsWith('/logos/png/')) return r.end(require('fs').readFileSync(__dirname + '/../public/icons/favicon-32.png'));
+  // Flaggen, Markenzeichen und Webseiten: eine Seite nennt ihr Symbol, alle übrigen haben keins
+  if (/^\/marken\/.*(flags\/1x1\/(de|us|nl)|icons\/deutschetelekom)\.svg$/.test(q.url)) return r.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><path d="M0 0h9v9H0z"/></svg>');
+  if (q.url === '/web/spieleladen.co.uk/') return r.end('<head><link rel="icon" href="/klein.ico"><link rel="apple-touch-icon" href="/gross.png"></head>'); if (q.url === '/web/spieleladen.co.uk/gross.png') return r.end(require('fs').readFileSync(__dirname + '/../public/icons/icon-192.png'));
   // AdGuard Home: 1.200 alte Abfragen, damit geblättert werden muss; danach die Namen zu den festen Adressen der Testdaten
   if (q.url.startsWith('/control/')) {
     if (q.headers.authorization !== 'Basic ' + Buffer.from('leser:dnspasswort').toString('base64')) { r.writeHead(401); return r.end(); }
