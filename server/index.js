@@ -55,7 +55,7 @@ function statisch(req, res, p) {
 }
 
 // ---------- API ----------
-const PR = require('./protokoll');
+const PR = require('./protokoll'), NM = require('./namen');
 const ipOk = x => (/^\d{1,3}(\.\d{1,3}){3}$/.test(x || '') ? x : undefined);
 async function api(req, res, p, q) {
   const m = req.method;
@@ -70,8 +70,8 @@ async function api(req, res, p, q) {
   if (p === '/api/password' && m === 'POST') { const b = await body(req), r = A.changePw(user, b.old, b.neu); return send(res, r.error ? 400 : 200, r); }
   if (p === '/api/sessions' && m === 'GET') return send(res, 200, D.db.prepare('SELECT id, last_seen, ua FROM sessions WHERE user_id=? ORDER BY last_seen DESC').all(user.id).map(s => ({ ...s, aktuell: s.id === user.sid })));
   let mm; if ((mm = /^\/api\/sessions\/(\d+)$/.exec(p)) && m === 'DELETE') { D.db.prepare('DELETE FROM sessions WHERE id=? AND user_id=?').run(+mm[1], user.id); return send(res, 200, { ok: true }); }
-  if (p === '/api/verbindung' && m === 'GET') return send(res, 200, { ...V.offen(), leitung: require('./leitung').stand(), backup: D.get('backup_last', null), backup_err: D.get('backup_error', null) });
-  if ((mm = /^\/api\/verbindung\/(ch|unifi)$/.exec(p)) && m === 'PUT') { try { V.speichern(mm[1], await body(req)); return send(res, 200, { ok: true, text: await V.test(mm[1]) }); } catch (e) { return send(res, 200, { ok: false, text: e.message }); } }
+  if (p === '/api/verbindung' && m === 'GET') return send(res, 200, { ...V.offen(), leitung: require('./leitung').stand(), domains: NM.stand(), backup: D.get('backup_last', null), backup_err: D.get('backup_error', null) });
+  if ((mm = /^\/api\/verbindung\/(ch|unifi|dns)$/.exec(p)) && m === 'PUT') { try { V.speichern(mm[1], await body(req)); return send(res, 200, { ok: true, text: await V.test(mm[1]) }); } catch (e) { return send(res, 200, { ok: false, text: e.message }); } }
   if (p === '/api/logos' && m === 'GET') { try { return send(res, 200, await require('./logos').suche(q.get('q'))); } catch (e) { return send(res, 424, { error: e.message }); } }
   if ((mm = /^\/api\/bild\/(u\d{1,9}|e[0-9a-f]{16}|l-[a-z0-9._-]{1,80})$/.exec(p)) && m === 'GET') { const b = await B.hole(mm[1]); if (!b) return send(res, 404, { error: 'Kein Bild vorhanden.' }); res.writeHead(200, { 'Content-Type': b.typ, 'Content-Length': b.daten.length, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }); return res.end(Buffer.from(b.daten)); }
   if ((mm = /^\/api\/geraet\/([\d.]+)$/.exec(p)) && m === 'PUT' && ipOk(mm[1])) {
@@ -86,6 +86,7 @@ async function api(req, res, p, q) {
   try {
     if (p === '/api/daten') { const w = await K.wuerfel(Z), G = U.geraete(); for (const x of w.rows) G[x[0]] ||= { n: x[0], t: 'pc', z: U.netzVon(x[0]) || 'Unbekannt', o: '' }; return send(res, 200, { r: Z.r, ...w, geraete: G, ziele: require('./ziele').eigene() }); }
     if (p === '/api/groesste') return send(res, 200, (await K.groesste(Z, f, q.get('s'), q.get('nach') ? 1800 : 0)).map(PR.dazu));
+    if (p === '/api/domains') return send(res, 200, { an: NM.stand().server.length > 0, ...await K.domains(Z, f) });
     if (p === '/api/adresse' && f.ip && f.z) return send(res, 200, PR.adresse(f.ip, f.z, Math.trunc(+q.get('t0')) || 0, Math.trunc(+q.get('t')) || 0));
     if (p === '/api/meldungen') { const z = q.has('r') ? K.zeitraum(Z) : {}; return send(res, 200, { stand: PR.stand(), rows: PR.liste({ ip: f.ip, art: q.get('art'), q: q.get('q'), ...z, max: Math.min(200, +q.get('max') || 60) }) }); }
     if (p === '/api/reihe') return send(res, 200, await (q.get('k') ? K.kurve(Z, f) : K.reihe(Z, f)));

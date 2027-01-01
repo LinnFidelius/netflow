@@ -1,5 +1,5 @@
 // Auswertungen aus der ClickHouse-Tabelle flows. NetFlow liefert je Richtung einen Eintrag; hier wird alles aus Sicht des eigenen Geräts gerechnet.
-const V = require('./verbindung'), U = require('./unifi'), L = require('./leitung'), ZL = require('./ziele');
+const V = require('./verbindung'), U = require('./unifi'), L = require('./leitung'), ZL = require('./ziele'), N = require('./namen');
 const eigen = c => '(' + [['192.168.0.0', '192.168.255.255'], ['10.0.0.0', '10.255.255.255'], ['172.16.0.0', '172.31.255.255']].map(([a, b]) => `${c} BETWEEN toIPv6('::ffff:${a}') AND toIPv6('::ffff:${b}')`).join(' OR ') + ')';
 const VERK = `(SELECT TimeReceived t, ${eigen('DstAddr')} AS rein, if(rein, DstAddr, SrcAddr) AS g, if(rein, SrcAddr, DstAddr) AS z, if(rein, DstPort, SrcPort) AS gp, if(rein, SrcPort, DstPort) AS zp,
   if(rein, SrcAS, DstAS) AS asn, if(rein, SrcCountry, DstCountry) AS land, Proto AS proto, if(rein, Bytes, 0) AS dn, if(rein, 0, Bytes) AS up
@@ -79,14 +79,21 @@ const ART = { 6: 'TCP', 17: 'UDP', 1: 'ICMP' }, SORT = { d: 'd', u: 'u' };
 const groesste = (Z, f, sort, nach = 0) => gemerkt(`m${zk(Z)}|${tagKey()}|${JSON.stringify(f)}|${sort}|${nach}`, ms(Z), async () => {
   const { w, p } = filter(f), z = zeitraum(Z), l = await V.ch(`SELECT ${IP} AS ip, ${ZIP} AS zi, asn, any(${NAME}), ${LAND} AS l, proto, ${ZL.SQL} AS sp, sum(dn) AS d, sum(up) AS u, toUnixTimestamp(min(t)), toUnixTimestamp(max(t)) FROM ${VERK}${w} GROUP BY g, z, asn, land, proto, sp HAVING d + u > 0 ORDER BY ${SORT[sort] || 'd + u'} DESC LIMIT 20`, { von: z.von, bis: z.bis + nach, ...p });
   const H = await ZL.hosts(l.map(x => x[1]));
-  return l.map(([ip, zi, a, nm, la, pr, sp, d, u, t0, t1]) => ({ ip, z: zi, as: a, n: a ? kurz(nm) || 'AS' + a : zi, l: la, pr: ART[pr] || 'Protokoll ' + pr, p: +sp[0], rein: !!+sp[1], ...ZL.dienst(+sp[0], +pr), h: H[zi], dn: +d, up: +u, t0: +t0, t: +t1 }));
+  return l.map(([ip, zi, a, nm, la, pr, sp, d, u, t0, t1]) => ({ ip, z: zi, as: a, n: a ? kurz(nm) || 'AS' + a : zi, l: la, pr: ART[pr] || 'Protokoll ' + pr, p: +sp[0], rein: !!+sp[1], ...ZL.dienst(+sp[0], +pr), h: H[zi], dn: +d, up: +u, t0: +t0, t: +t1 })).map(N.dazu);
+});
+// Datenmenge je Domain. Was niemand im Haus über AdGuard nachgefragt hat, steht als Rest ohne Namen da.
+const domains = (Z, f) => gemerkt(`d${zk(Z)}|${tagKey()}|${JSON.stringify(f)}`, ms(Z), async () => {
+  const { w, p } = filter(f), q = { ...zeitraum(Z), ...p }, [l, [[gd, gu]]] = await Promise.all([V.ch(`SELECT ${IP} AS ip, ${ZIP} AS zi, asn, any(${NAME}), sum(dn) AS d, sum(up) AS u, toUnixTimestamp(min(t)), toUnixTimestamp(max(t)) FROM ${VERK}${w} GROUP BY g, z, asn HAVING d + u > 0 ORDER BY d + u DESC LIMIT 6000`, q), V.ch(`SELECT sum(dn), sum(up) FROM ${VERK}${w}`, q)]);
+  const m = new Map(); let d0 = 0, u0 = 0; for (const [ip, z, a, nm, d, u, t0, t1] of l) { const x = N.finde(ip, z, +t0, +t1); if (!x) continue; const h = N.haupt(x.h), e = m.get(h) || { h, n: a ? kurz(nm) : '', d: 0, u: 0, g: new Set() }; e.d += +d; e.u += +u; e.g.add(ip); m.set(h, e); d0 += +d; u0 += +u; }
+  return { rows: [...m.values()].map(e => ({ ...e, g: [...e.g] })).sort((a, b) => b.d + b.u - a.d - a.u), rest: { d: Math.max(0, +gd - d0), u: Math.max(0, +gu - u0) } };
 });
 // ---------- Einzelverbindungen ----------
 const nrm = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), LN = new Intl.DisplayNames(['de'], { type: 'region' });
 const LAENDER = (() => { const o = []; for (let a = 65; a < 91; a++) for (let b = 65; b < 91; b++) { const c = String.fromCharCode(a, b), n = LN.of(c); if (n !== c) o.push([c, nrm(n)]); } for (const [c, n] of [['US', 'usa'], ['GB', 'grossbritannien großbritannien england']]) o.push([c, n]); return o; })();
 const FENSTER = [2, 24, 168, 720, 87600];
 async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }) {
-  const G = U.geraete(), EN = ZL.eigene(), w = [], p = { max: max + 1 }; let k = 0; const ips = l => l.length ? `g IN (${l.map(x => { p['i' + ++k] = '::ffff:' + x; return `toIPv6({i${k}:String})`; }).join(',')})` : '0';
+  const G = U.geraete(), EN = ZL.eigene(), w = [], p = { max: max + 1 }; let k = 0, rest = 2800; // rest: begrenzt die Länge der Abfrage
+  const ips = l => l.length ? `g IN (${l.map(x => { p['i' + ++k] = '::ffff:' + x; return `toIPv6({i${k}:String})`; }).join(',')})` : '0';
   const f = filter({ ip, as, land }); if (f.w) w.push(f.w.slice(7)); Object.assign(p, f.p);
   const imNetz = l => Object.keys(G).filter(x => l.includes(G[x].z)); if (netze?.length) w.push(ips(imNetz(netze))); if (ohne?.length) w.push(`NOT (${ips(imNetz(ohne))})`);
   for (let wort of String(q).slice(0, 200).match(/-?"[^"]+"|\S+/g) || []) {
@@ -95,6 +102,7 @@ async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }
     if (t.length > 2) { const l = LAENDER.filter(x => x[1].includes(t)).map(x => `'${x[0]}'`); if (l.length) o.push(`land IN (${l.join(',')})`); }
     if (/^\d{1,5}$/.test(t) && +t < 65536) { p['n' + ++k] = +t; o.push(`gp = {n${k}:UInt16} OR zp = {n${k}:UInt16}`); }
     if (/^[\d.]+$/.test(t) && t.includes('.')) { p['s' + ++k] = t + '%'; o.push(`${IP} LIKE {s${k}:String} OR ${ZIP} LIKE {s${k}:String}`); } else if (!/^\d+$/.test(t)) { p['s' + ++k] = '%' + wort.replace(/[%_\\]/g, '\\$&') + '%'; o.push(`${NAME} ILIKE {s${k}:String}`); for (const [a, b] of Object.entries(ALIAS)) if (nrm(b).includes(t)) { p['s' + ++k] = a + '%'; o.push(`${NAME} ILIKE {s${k}:String}`); } }
+    if (t.length > 2 && !/^[\d.]+$/.test(t) && rest > 0) { const l = N.suche(t, Math.min(rest, 1200)); rest -= l.length; if (l.length) o.push(`(g, z) IN (${l.map(x => `(toIPv6('::ffff:${x.c}'),toIPv6('::ffff:${x.z}'))`).join(',')})`); }
     w.push(`${nicht ? 'NOT ' : ''}(${o.join(' OR ') || '0'})`);
   }
   const bis = vor || Math.floor(Date.now() / 1000) + 60; let rows = [];
@@ -103,7 +111,7 @@ async function verbindungen({ q = '', ip, as, land, netze, ohne, vor, max = 60 }
     if (rows.length > max) break;
   }
   const mehr = rows.length > max; rows = rows.slice(0, max);
-  return { mehr, vor: mehr ? rows.at(-1)[0] : null, rows: rows.map(([t, g, z, gp, zp, a, nm, l, pr, d, u]) => { const [po, rein] = ZL.port(gp, zp); return { t: +t, ip: g, z, p: po, rein, ...ZL.dienst(po, pr), as: a, n: a ? kurz(nm) || 'AS' + a : z, l, pr: ART[pr] || 'Protokoll ' + pr, dn: +d, up: +u }; }) };
+  return { mehr, vor: mehr ? rows.at(-1)[0] : null, rows: rows.map(([t, g, z, gp, zp, a, nm, l, pr, d, u]) => { const [po, rein] = ZL.port(gp, zp); return { t: +t, ip: g, z, p: po, rein, ...ZL.dienst(po, pr), as: a, n: a ? kurz(nm) || 'AS' + a : z, l, pr: ART[pr] || 'Protokoll ' + pr, dn: +d, up: +u }; }).map(N.dazu) };
 }
 const speicherInfo = () => gemerkt('sp', 300000, async () => { const [[b]] = await V.ch("SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase()"), [[n, a]] = await V.ch('SELECT count(), toUnixTimestamp(min(TimeReceived)) FROM flows'); return { bytes: +b, n: +n, seit: +a }; });
-module.exports = { wuerfel, reihe, kurve, aktivitaet, zuletzt, verbindungen, groesste, zeitraum, speicherInfo, kurz };
+module.exports = { wuerfel, reihe, kurve, aktivitaet, zuletzt, verbindungen, groesste, domains, zeitraum, speicherInfo, kurz };
