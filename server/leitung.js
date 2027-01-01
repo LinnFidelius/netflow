@@ -13,17 +13,33 @@ function messung(w) {
   const d = k => { const x = z[k] - a[k]; return x >= 0 ? x : Math.max(0, Number(w[k + '_bytes-r']) || 0) * dt; };
   eigen.run(Math.floor(t / F) * F, d('rx'), d('tx'), dt);
 }
-async function bericht(art, s, zurueck) {
+// Zeilen [Beginn in s, Bytes ↓, Bytes ↑] festhalten, nur abgeschlossene Abschnitte
+function ablegen(s, l) { const n = jetzt(); D.db.exec('BEGIN'); try { for (const [t0, d, u] of l) { const t = Math.floor(t0 / s) * s; if (t + s <= n) fertig.run(s, t, d, u, s); } D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; } }
+// Ab UniFi Network 11 steht der Verlauf nur noch in der Übersicht (24 h in 5 Minuten, 7 Tage in Stunden). Die Raten heißen dort „bps“,
+// sind aber Byte/s. Falls eine Version wirklich Bit/s liefert, zeigt das der Vergleich mit der eigenen Messung.
+const selbst = D.db.prepare(`SELECT t, dn, up, sek FROM leitung WHERE s=${F} AND unifi=0 AND sek>200`);
+function teiler(l) {
+  const m = new Map(l.map(x => [Math.floor(x[0] / F) * F, x[1] + x[2]])); let a = 0, b = 0, n = 0; for (const x of selbst.all()) { const v = m.get(x.t); if (v == null) continue; n++; a += v; b += (x.dn + x.up) / x.sek; }
+  if (n >= 4 && b * F > 1e6) { const q = a / b; if (q > 5 && q < 12) D.set('leitung_bit', true); else if (q > .6 && q < 1.6) D.set('leitung_bit', false); } return D.get('leitung_bit', false) ? 8 : 1;
+}
+async function uebersicht(s) {
+  const j = await V.unifi(`v2/api/site/default/aggregated-dashboard?historySeconds=${s === F ? 86400 : 604800}&widgets=wan_activity`), w = j?.wan_activity, g = w?.total_activity?.history?.length ? [w.total_activity.history] : Object.values(w?.activity_by_network_group || {}).map(x => x?.history || []), m = new Map();
+  for (const h of g) for (const x of h) { if (!(x?.timestamp > 0) || (x.avg_rx_rate_bps == null && x.avg_tx_rate_bps == null)) continue; const t = x.timestamp / 1000, v = m.get(t) || [t, 0, 0]; v[1] += Number(x.avg_rx_rate_bps) || 0; v[2] += Number(x.avg_tx_rate_bps) || 0; m.set(t, v); }
+  const l = [...m.values()].sort((a, b) => a[0] - b[0]); if (l.length < 2) return `Übersicht ohne Werte (${Object.keys(w || j || {}).slice(0, 8).join(' ')})`;
+  const ab = l.slice(1).map((x, i) => x[0] - l[i][0]).sort((a, b) => a - b)[l.length >> 1 > l.length - 2 ? 0 : l.length >> 1]; if (Math.abs(ab - s) > s * .05) return `Übersicht mit unerwartetem Abstand ${Math.round(ab)} s`;
+  const k = s === F ? teiler(l) : D.get('leitung_bit', false) ? 8 : 1; ablegen(s, l.map(x => [x[0], x[1] * s / k, x[2] * s / k])); return 'ok';
+}
+// Ältere Versionen: klassischer Bericht, am Standort oder am Gateway
+async function klassisch(art, s, zurueck) {
   const ende = Date.now(), K = ['wan', 'wan2'], at = k => k.flatMap(x => [x + '-rx_bytes', x + '-tx_bytes']); let grund = null;
-  // Je nach Version kennt UniFi die Werte am Standort oder am Gateway und lehnt unbekannte Felder ab
   for (const [o, k] of [['site', K], ['gw', K], ['site', ['wan']], ['gw', ['wan']]]) {
     let alle; try { alle = await V.unifi(`stat/report/${art}.${o}`, { attrs: ['time', ...at(k)], start: ende - zurueck * 1000, end: ende }); } catch (e) { grund = e.message; continue; }
-    const l = alle.filter(x => x.time && K.some(q => x[q + '-rx_bytes'] != null)); if (!l.length) { grund = `${art}.${o}: ${alle.length} Zeilen` + (alle[0] ? ', Felder ' + Object.keys(alle[0]).slice(0, 12).join(' ') : ''); continue; } const n = jetzt();
-    D.db.exec('BEGIN'); try { for (const x of l) { const t = Math.floor(x.time / 1000 / s) * s, sum = r => K.reduce((a, q) => a + (Number(x[`${q}-${r}_bytes`]) || 0), 0); if (t + s <= n) fertig.run(s, t, sum('rx'), sum('tx'), s); } D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
-    return 'ok';
+    const l = alle.filter(x => x.time && K.some(q => x[q + '-rx_bytes'] != null)); if (!l.length) { grund = `${art}.${o}: ${alle.length} Zeilen`; continue; }
+    ablegen(s, l.map(x => [x.time / 1000, ...['rx', 'tx'].map(r => K.reduce((a, q) => a + (Number(x[`${q}-${r}_bytes`]) || 0), 0))])); return 'ok';
   }
-  return grund || 'UniFi liefert keine Werte';
+  return grund || 'keine Werte';
 }
+async function bericht(art, s, zurueck) { let a; try { a = await uebersicht(s); } catch (e) { a = e.message; } if (a === 'ok') return a; const b = await klassisch(art, s, zurueck); return b === 'ok' ? b : a + '; ' + b; }
 async function holen() {
   if (!V.conf().unifi.key) return; const n = jetzt(), a5 = n - S.at5 >= 240, aH = n - S.atH >= 1800; if (!a5 && !aH) return;
   try {
