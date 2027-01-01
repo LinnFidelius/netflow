@@ -15,7 +15,7 @@ function send(res, code, obj, headers) {
   res.writeHead(code, h); res.end(b);
 }
 function body(req) {
-  return new Promise((ok, no) => { let b = []; let n = 0; req.on('data', c => { n += c.length; if (n > 8e6) { no(new Error('zu groß')); req.destroy(); } else b.push(c); }); req.on('end', () => { try { ok(b.length ? JSON.parse(Buffer.concat(b).toString('utf8')) : {}); } catch (e) { no(new Error('Ungültige Daten')); } }); });
+  return new Promise((ok, no) => { let b = []; let n = 0; req.on('data', c => { n += c.length; if (n > 24e6) { no(new Error('zu groß')); req.destroy(); } else b.push(c); }); req.on('end', () => { try { ok(b.length ? JSON.parse(Buffer.concat(b).toString('utf8')) : {}); } catch (e) { no(new Error('Ungültige Daten')); } }); });
 }
 
 // ---------- Sicherung (nur Konto, Namen, Einstellungen; der Verkehr liegt auf der NAS) ----------
@@ -80,6 +80,7 @@ async function api(req, res, p, q) {
     D.db.prepare('INSERT INTO geraete(ip,eigen,typ_eigen,bild) VALUES(?,?,?,?) ON CONFLICT(ip) DO UPDATE SET eigen=excluded.eigen, typ_eigen=excluded.typ_eigen, bild=excluded.bild').run(mm[1], n, t, bild); B.aufraeumen(); return send(res, 200, { ok: true, geraete: U.geraete() });
   }
   if ((mm = /^\/api\/ziel\/([\d.]+)$/.exec(p)) && m === 'PUT' && ipOk(mm[1])) { const ZL = require('./ziele'); ZL.benennen(mm[1], (await body(req)).name); return send(res, 200, { ok: true, ziele: ZL.eigene() }); }
+  if (p === '/api/protokoll' && m === 'POST') { try { return send(res, 200, PR.einlesen((await body(req)).text)); } catch (e) { if (!e.klar) console.error(e); return send(res, 400, { error: e.klar ? e.message : 'Das Protokoll ließ sich nicht einlesen: ' + e.message }); } }
   const Z = { r: Math.max(0, Math.min(4, Math.trunc(+q.get('r')) || 0)) }; if (Z.r === 4) { Z.von = Math.trunc(+q.get('von')); Z.bis = Math.trunc(+q.get('bis')); if (!(Z.von > 0 && Z.bis > Z.von && Z.bis < 4e9 && Z.von < Date.now() / 1000)) return send(res, 400, { error: 'Der Zeitraum ist ungültig.' }); }
   const f = { ip: ipOk(q.get('ip')), as: q.get('as') ? +q.get('as') || 0 : undefined, land: /^[A-Z]{2}$/.test(q.get('land') || '') ? q.get('land') : undefined, z: ipOk(q.get('z')) };
   try {

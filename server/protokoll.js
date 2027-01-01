@@ -3,9 +3,14 @@
 const net = require('net'), dgram = require('dgram'), D = require('./db'), U = require('./unifi');
 D.db.exec(`CREATE TABLE IF NOT EXISTS meldung (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, ip TEXT, host TEXT, art TEXT NOT NULL, akt TEXT, wer TEXT, von TEXT, was TEXT, bytes REAL);
 CREATE INDEX IF NOT EXISTS meldung_t ON meldung(t); CREATE INDEX IF NOT EXISTS meldung_von ON meldung(von, t);`);
+try { D.db.exec('ALTER TABLE meldung ADD COLUMN link INTEGER'); } catch { /* schon da */ }
 const PORT = +process.env.SYSLOG_PORT || 5514, S = { fehler: null, roh: [], weg: 0 }, jetzt = () => Math.floor(Date.now() / 1000);
 const intern = a => /^(10\.|192\.168\.|127\.|172\.(1[6-9]|2\d|3[01])\.)/.test(a || ''), IP4 = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/;
 const GR = { B: 1, BYTES: 1, KB: 1024, MB: 1048576, GB: 1073741824, TB: 1099511627776 };
+// Downloads über einen Freigabelink stehen mit „Shared by <Besitzer>“ im Protokoll; der Besitzer kommt in „wer“
+function freigabe(o) { for (const k of ['wer', 'was']) { const m = /^(?:shared by|shared link(?: by)?|freigegeben von|geteilt von)\s+([^,]+?)(?:\s*,\s*([\s\S]+))?$/i.exec(o[k] || ''); if (m) { o.link = 1; o.wer = m[1]; if (m[2]) o.was = m[2]; else if (k === 'was') o.was = null; } } return o; }
+const groesse = s => { const m = /([\d.,]+)\s*([a-z]*)/i.exec(s || ''); return m ? (parseFloat(/,\d{1,2}$/.test(m[1]) ? m[1].replace(/\./g, '').replace(',', '.') : m[1].replace(/,/g, '')) || 0) * (GR[m[2].toUpperCase()] || 1) : 0; };
+const aktion = s => { s = s.trim().toLowerCase(); return /^(download|herunter)/.test(s) ? 'download' : /^(upload|hochl)/.test(s) ? 'upload' : /^(delete|lösch)/.test(s) ? 'delete' : /^(rename|umben)/.test(s) ? 'rename' : /^(move|versch)/.test(s) ? 'move' : /^(copy|kopi)/.test(s) ? 'copy' : /^(read|lesen)/.test(s) ? 'read' : /^(write|schreib)/.test(s) ? 'write' : /^(create|mkdir|erstell)/.test(s) ? 'create' : s; };
 // Kopfzeile lesen: BSD (RFC 3164) oder IETF (RFC 5424)
 function kopf(z) {
   let m; z = z.replace(/^\d+ (?=<\d+>)/, '').replace(/^<\d+>/, '').replace(/^\uFEFF/, '');
@@ -22,17 +27,42 @@ function deuten(x) {
   }
   if ((m = /^(\w+) Event: ([^,]+), Path: ([\s\S]+), File\/Folder: (\w+), Size: ([\d.,]+|\S+)\s*(\w*), User: ([^,]*), IP: (\S*)/.exec(x))) {
     const von = IP4.exec(m[8])?.[1] || null; if (m[1] === 'WinFileService' && intern(von)) return null; // Dateizugriffe im Heimnetz wären zu viele
-    return { art: 'datei', akt: m[2].trim(), was: m[3], wer: m[7] || null, von, bytes: (parseFloat(m[5].replace(',', '.')) || 0) * (GR[m[6].toUpperCase()] || 1) };
+    return freigabe({ art: 'datei', akt: aktion(m[2]), was: m[3], wer: m[7] || null, von, bytes: groesse(m[5] + ' ' + m[6]) });
   }
   if ((m = /^Connection(?:\[\d+\])?:\s*([\s\S]*)$/.exec(x))) { const b = [...m[1].matchAll(/\[([^\]]*)\]/g)].map(q => q[1]), i = b.findIndex(q => IP4.test(q)); if (i < 0) return null; const von = IP4.exec(b[i])[1], s = b.slice(i + 1).find(q => !/^(password|passwort|otp|passkey)/i.test(q)); return { art: 'anmeldung', akt: /fail|fehlgeschl|nicht|denied|block/i.test(m[1]) ? 'abgelehnt' : 'ok', wer: i ? b[0] || null : null, von, was: s || null }; }
   return null;
 }
-const neu = D.db.prepare('INSERT INTO meldung(t,ip,host,art,akt,wer,von,was,bytes) VALUES(?,?,?,?,?,?,?,?,?)');
+const neuS = D.db.prepare('INSERT INTO meldung(t,ip,host,art,akt,wer,von,was,bytes,link) SELECT ?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM meldung WHERE t=? AND art=? AND akt IS ? AND von IS ? AND was IS ?)');
+const neu = (t, ip, host, e) => neuS.run(t, ip, host, e.art, e.akt, e.wer || null, e.von || null, e.was || null, e.bytes || null, e.link || null, t, e.art, e.akt, e.von || null, e.was || null).changes;
+// ---------- Export aus dem Protokoll-Center oder Hyper Backup (CSV) einlesen, für die Zeit vor dem Protokollversand ----------
+function csv(x) {
+  const k = x.slice(0, x.search(/[\r\n]|$/)), tz = [',', ';', '\t'].sort((a, b) => k.split(b).length - k.split(a).length)[0], R = []; let r = [], f = '', q = false;
+  for (let i = 0; i < x.length; i++) { const c = x[i]; if (q) { if (c === '"') { if (x[i + 1] === '"') { f += c; i++; } else q = false; } else f += c; } else if (c === '"') q = true; else if (c === tz) { r.push(f); f = ''; } else if (c === '\n') { r.push(f.replace(/\r$/, '')); R.push(r); r = []; f = ''; } else f += c; }
+  if (f || r.length) { r.push(f); R.push(r); } return R.filter(z => z.some(Boolean));
+}
+function zeitpunkt(s, us) {
+  let m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})[T ,]+(\d{1,2}):(\d\d)(?::(\d\d))?/.exec(s), j, mo, t; if (m) [, j, mo, t] = m; else { m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})[T ,]+(\d{1,2}):(\d\d)(?::(\d\d))?/.exec(s); if (!m) return null; j = m[3]; [t, mo] = us ? [m[2], m[1]] : [m[1], m[2]]; }
+  let h = +m[4]; if (/pm\b/i.test(s) && h < 12) h += 12; if (/am\b/i.test(s) && h === 12) h = 0; const d = new Date(+j, mo - 1, +t, h, +m[5], +(m[6] || 0)); return isNaN(d) ? null : Math.floor(d / 1000);
+}
+function einlesen(text) {
+  const R = csv(String(text || '').replace(/^\uFEFF/, '')), i0 = R.slice(0, 10).findIndex(r => r.length > 2 && r.some(c => /^(time|date|zeit|datum|uhrzeit)/i.test(c.trim()))), fehler = t => Object.assign(new Error(t), { klar: true });
+  if (i0 < 0) throw fehler('Das ist kein Protokoll-Export im Format CSV.'); const K = R[i0].map(c => c.trim()), sp = re => K.findIndex(c => re.test(c)), S1 = { t: sp(/^(time|date|zeit|datum|uhrzeit)/i), ip: sp(/\bip\b/i), wer: sp(/^(user|benutzer|nutzer|konto|account)/i), ev: sp(/^(event|ereignis|aktion|action)/i), gr: sp(/(size|größe)/i), was: sp(/(file ?name|dateiname|^name$|path|pfad)/i), log: sp(/^(log|protokoll)/i) };
+  if (S1.ev < 0) throw fehler('Die Spalten sind nicht bekannt: ' + K.join(', ').slice(0, 200)); const Z = R.slice(i0 + 1), us = Z.some(r => { const m = /^(\d{1,2})\/(\d{1,2})\/\d{4}/.exec(r[S1.t] || ''); return (m && +m[2] > 12) || /\b[ap]m\b/i.test(r[S1.t] || ''); });
+  let host = ''; try { host = new URL(require('./verbindung').conf().ch.url).hostname; } catch { /* ohne */ } const ip = D.get('protokoll', {}).ip || (U.geraete()[host] ? host : null); if (!ip) throw fehler('Es ist noch nicht bekannt, zu welchem NAS das Protokoll gehört. Bitte zuerst im NAS „Protokoll senden“ einschalten.');
+  let n = 0, da = 0, x = 0; D.db.exec('BEGIN');
+  try { for (const r of Z) {
+    const t = zeitpunkt((r[S1.t] || '').trim(), us), v = k => (S1[k] < 0 ? '' : (r[S1[k]] || '').trim()); let e = null; if (!t) { x++; continue; }
+    if (S1.ip >= 0 && S1.was >= 0) { const von = IP4.exec(v('ip'))?.[1] || null; if (!(/smb|cifs|windows|afp/i.test(v('log')) && intern(von))) e = freigabe({ art: 'datei', akt: aktion(v('ev')), was: v('was'), wer: v('wer'), von, bytes: groesse(v('gr')) }); }
+    else e = /^\[[^\]]*\]\s*\[/.test(v('ev')) ? deuten(`Hyper_Backup: ${v('wer').replace(/[:[\]]/g, '') || 'SYSTEM'}: ${v('ev')}`) : deuten('Connection: ' + v('ev'));
+    if (!e) { x++; continue; } neu(t, ip, 'Import', e) ? n++ : da++;
+  } D.db.exec('COMMIT'); } catch (e) { D.db.exec('ROLLBACK'); throw e; }
+  return { neu: n, vorhanden: da, ohne: x };
+}
 function zeile(z, quelle) {
   z = z.trim(); if (!z) return; const k = kopf(z.slice(0, 4000)); if (!k) { S.weg++; return; }
   const G = U.geraete(), nn = x => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, ''), h = nn(k.host.split('.')[0]), ip = G[quelle] ? quelle : Object.keys(G).find(i => h && [G[i].n, G[i].o].some(n => nn(n) === h)) || (intern(quelle) ? quelle : null), e = deuten(k.text);
   D.set('protokoll', { t: jetzt(), host: k.host, ip, n: (D.get('protokoll', {}).n || 0) + 1 }); S.roh.unshift(k.text.slice(0, 300)); S.roh.length = Math.min(S.roh.length, 15);
-  if (!e) return; const t = Math.abs(k.d - Date.now()) < 2 * 864e5 ? Math.floor(k.d / 1000) : jetzt(); neu.run(t, ip, k.host, e.art, e.akt, e.wer, e.von || null, e.was, e.bytes || null);
+  if (!e) return; const t = Math.abs(k.d - Date.now()) < 2 * 864e5 ? Math.floor(k.d / 1000) : jetzt(); neu(t, ip, k.host, e);
 }
 const sicher = (z, q) => { try { zeile(z, q); } catch (e) { S.fehler = e.message; } }, rein = a => String(a || '').replace(/^::ffff:/, '');
 const tcp = net.createServer(c => {
@@ -49,11 +79,13 @@ function laeufe(ip, von, bis) {
 }
 // Erklärung zu einer Übertragung: Anmeldungen und Dateien derselben Gegenstelle, sonst zeitgleiche Sicherung zu einem entfernten Ziel
 function dazu(c) {
-  const v = c.t0 - 2400, b = c.t + 600, o = {};
-  const d = D.db.prepare("SELECT akt, wer, was, bytes FROM meldung WHERE art='datei' AND von=? AND ip=? AND t BETWEEN ? AND ? ORDER BY bytes DESC LIMIT 200").all(c.z, c.ip, v, b); if (d.length) o.dateien = { n: d.length, wer: [...new Set(d.map(x => x.wer).filter(Boolean))].slice(0, 3), liste: d.slice(0, 8).map(x => ({ akt: x.akt, was: x.was, b: x.bytes })) };
+  const v = c.t0 - 2400, b = c.t + 1800, o = {};
+  const d = D.db.prepare("SELECT akt, wer, was, bytes, link FROM meldung WHERE art='datei' AND von=? AND ip=? AND t BETWEEN ? AND ? ORDER BY bytes DESC LIMIT 200").all(c.z, c.ip, v, b); if (d.length) o.dateien = { n: d.length, wer: [...new Set(d.map(x => x.wer).filter(Boolean))].slice(0, 3), liste: d.slice(0, 8).map(x => ({ akt: x.akt, was: x.was, b: x.bytes, wer: x.wer, link: !!x.link })), link: d.some(x => x.link) };
   const a = D.db.prepare("SELECT DISTINCT wer, was FROM meldung WHERE art='anmeldung' AND akt='ok' AND von=? AND ip=? AND t BETWEEN ? AND ? LIMIT 5").all(c.z, c.ip, c.t0 - 86400, b); if (a.length) o.benutzer = a;
+  // Ohne Anmeldung derselben Adresse bleibt praktisch nur ein Freigabelink; gilt nur, wenn Anmeldungen in der Zeit auch erfasst wurden
+  if (o.dateien && !a.length && !o.dateien.link && D.db.prepare("SELECT 1 FROM meldung WHERE art='anmeldung' AND ip=? AND t < ? LIMIT 1").get(c.ip, c.t0 - 86400)) o.ohne = true;
   if (!c.rein || c.gegen) { if (c.up > 2e7 && c.up > c.dn) { const s = laeufe(c.ip, v, c.t).filter(x => !x.lokal); if (s.length) o.sicherung = s.slice(0, 2).map(x => ({ was: x.was, a: x.a, e: x.e })); } }
   return Object.keys(o).length ? { ...c, x: o } : c;
 }
-const liste = ({ ip, von = 0, bis = 4e9, max = 60 }) => D.db.prepare(`SELECT t, ip, host, art, akt, wer, von, was, bytes FROM meldung WHERE t BETWEEN ? AND ?${ip ? ' AND ip=?' : ''} ORDER BY t DESC, id DESC LIMIT ?`).all(...[von, bis, ...(ip ? [ip] : []), max]);
-module.exports = { dazu, liste, stand: () => ({ port: PORT, fehler: S.fehler, unlesbar: S.weg, roh: S.roh, ...D.get('protokoll', {}) }) };
+const liste = ({ ip, von = 0, bis = 4e9, max = 60 }) => D.db.prepare(`SELECT t, ip, host, art, akt, wer, von, was, bytes, link FROM meldung WHERE t BETWEEN ? AND ?${ip ? ' AND ip=?' : ''} ORDER BY t DESC, id DESC LIMIT ?`).all(...[von, bis, ...(ip ? [ip] : []), max]);
+module.exports = { einlesen, dazu, liste, stand: () => ({ port: PORT, fehler: S.fehler, unlesbar: S.weg, roh: S.roh, ...D.get('protokoll', {}) }) };
